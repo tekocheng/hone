@@ -8,11 +8,11 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.dev.togi.data.dexopt.DalvikCacheStats
 import com.dev.togi.data.dexopt.DexoptEngine
 import com.dev.togi.data.dexopt.DexoptMode
 import com.dev.togi.data.dexopt.DexoptRuntimeState
 import com.dev.togi.data.dexopt.DexoptTarget
+import com.dev.togi.data.dexopt.SystemCacheStats
 import com.dev.togi.data.dexopt.ThemePreference
 import com.dev.togi.data.shell.PrivilegeMode
 import com.dev.togi.data.shell.ShellRunner
@@ -45,9 +45,11 @@ data class TogiUiState(
     val loadingPackages: Boolean = false,
     val packagesError: String = "",
     val showPackagePicker: Boolean = false,
-    val dalvikStats: DalvikCacheStats = DalvikCacheStats(),
-    val loadingDalvik: Boolean = false,
-    val showDalvikConfirm: Boolean = false,
+    val cacheStats: SystemCacheStats = SystemCacheStats(),
+    val loadingCaches: Boolean = false,
+    val showCacheDialog: Boolean = false,
+    val showPostWipeRebootDialog: Boolean = false,
+    val postWipeSummary: String = "",
     val localNotice: String = "",
     val localNoticeIsError: Boolean = false,
     val runtime: DexoptRuntimeState = DexoptRuntimeState(),
@@ -158,7 +160,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
                     notificationsAllowed = isNotificationPermissionGranted(getApplication()),
                 )
             }
-            if (priv.hasRoot) refreshDalvikStats()
+            if (priv.hasRoot) refreshCacheStats()
             if (priv.hasShell && _state.value.target == DexoptTarget.SINGLE_APP && _state.value.packages.isEmpty()) {
                 loadUserPackages()
             }
@@ -229,12 +231,12 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshDalvikStats() {
-        if (_state.value.loadingDalvik) return
+    fun refreshCacheStats() {
+        if (_state.value.loadingCaches) return
         viewModelScope.launch {
-            _state.update { it.copy(loadingDalvik = true) }
-            val stats = DexoptEngine.readDalvikCacheStats()
-            _state.update { it.copy(dalvikStats = stats, loadingDalvik = false) }
+            _state.update { it.copy(loadingCaches = true) }
+            val stats = DexoptEngine.readSystemCacheStats()
+            _state.update { it.copy(cacheStats = stats, loadingCaches = false) }
         }
     }
 
@@ -283,21 +285,54 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         DexoptForegroundService.cancelDexopt(getApplication())
     }
 
-    fun setShowDalvikConfirm(show: Boolean) {
-        _state.update { it.copy(showDalvikConfirm = show) }
+    fun setShowCacheDialog(show: Boolean) {
+        _state.update { it.copy(showCacheDialog = show) }
+        if (show && _state.value.privilege.hasRoot && !_state.value.cacheStats.loaded) {
+            refreshCacheStats()
+        }
     }
 
-    fun wipeDalvikCacheConfirmed() {
-        _state.update { it.copy(showDalvikConfirm = false, localNotice = "") }
-        if (!_state.value.privilege.hasRoot) {
-            _state.update { it.copy(localNotice = "Root access is required to clear /data/dalvik-cache.", localNoticeIsError = true) }
+    fun dismissPostWipeRebootDialog() {
+        _state.update { it.copy(showPostWipeRebootDialog = false, postWipeSummary = "") }
+    }
+
+    fun rebootSystemNow() {
+        _state.update { it.copy(showPostWipeRebootDialog = false, postWipeSummary = "") }
+        viewModelScope.launch {
+            DexoptEngine.rebootSystem().onFailure { err ->
+                _state.update {
+                    it.copy(
+                        localNotice = err.message ?: "Reboot failed.",
+                        localNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun wipeSystemCachesConfirmed(dalvik: Boolean, resource: Boolean, packageCache: Boolean) {
+        _state.update { it.copy(showCacheDialog = false, localNotice = "") }
+        if (!dalvik && !resource && !packageCache) {
+            _state.update { it.copy(localNotice = "Select at least one cache target.", localNoticeIsError = true) }
             return
         }
-        if (!DexoptForegroundService.beginMaintenance("Clear Dalvik Cache")) return
+        if (!_state.value.privilege.hasRoot) {
+            _state.update { it.copy(localNotice = "Root access is required to clear system caches.", localNoticeIsError = true) }
+            return
+        }
+        val targetsLabel = listOfNotNull(
+            if (dalvik) "Dalvik/ART" else null,
+            if (resource) "Resource" else null,
+            if (packageCache) "Package" else null,
+        ).joinToString(", ")
+        if (!DexoptForegroundService.beginMaintenance("Clean System Caches ($targetsLabel)")) return
         viewModelScope.launch {
             var rc = 1
             try {
-                rc = DexoptEngine.wipeDalvikCache(
+                rc = DexoptEngine.wipeSystemCaches(
+                    dalvik = dalvik,
+                    resource = resource,
+                    packageCache = packageCache,
                     activeProcessRef = DexoptForegroundService.activeProcessRef(),
                     isCancelled = DexoptForegroundService::isCancelled,
                 ) { line ->
@@ -306,18 +341,26 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 val cancelled = DexoptForegroundService.isCancelled() || rc == 130
                 val title = when {
-                    cancelled -> "Dalvik wipe cancelled"
-                    rc == 0 -> "Dalvik cache cleared"
-                    else -> "Dalvik wipe finished with warning"
+                    cancelled -> "Cache cleanup cancelled"
+                    rc == 0 -> "System caches cleared"
+                    else -> "Cache cleanup finished with warning"
                 }
                 val body = when {
                     cancelled -> "Cancelled by user."
-                    rc == 0 -> "Reboot to rebuild ART artifacts cleanly."
-                    else -> "Exited with code $rc."
+                    rc == 0 -> "Cleared: $targetsLabel. Reboot to rebuild cleanly."
+                    else -> "Exited with code $rc ($targetsLabel)."
                 }
                 DexoptForegroundService.finishMaintenance("$title: $body", isError = !cancelled && rc != 0)
                 DexoptForegroundService.postCompletionNotification(getApplication(), title, body)
-                refreshDalvikStats()
+                if (!cancelled && rc == 0) {
+                    _state.update {
+                        it.copy(
+                            showPostWipeRebootDialog = true,
+                            postWipeSummary = "Cleared: $targetsLabel.",
+                        )
+                    }
+                }
+                refreshCacheStats()
             }
         }
     }

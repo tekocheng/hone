@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -116,10 +117,12 @@ fun TogiRoot(
     onReloadPackages: () -> Unit,
     onStartDexopt: () -> Unit,
     onCancelTask: () -> Unit,
-    onRefreshDalvik: () -> Unit,
-    onRequestClearDalvik: () -> Unit,
-    onDismissClearDalvik: () -> Unit,
-    onConfirmClearDalvik: () -> Unit,
+    onRefreshCaches: () -> Unit,
+    onOpenCacheDialog: () -> Unit,
+    onDismissCacheDialog: () -> Unit,
+    onConfirmWipeCaches: (Boolean, Boolean, Boolean) -> Unit,
+    onDismissRebootDialog: () -> Unit,
+    onConfirmReboot: () -> Unit,
     onDismissNotice: () -> Unit,
     onClearLog: () -> Unit,
 ) {
@@ -159,10 +162,12 @@ fun TogiRoot(
                 onReloadPackages = onReloadPackages,
                 onStartDexopt = onStartDexopt,
                 onCancelTask = onCancelTask,
-                onRefreshDalvik = onRefreshDalvik,
-                onRequestClearDalvik = onRequestClearDalvik,
-                onDismissClearDalvik = onDismissClearDalvik,
-                onConfirmClearDalvik = onConfirmClearDalvik,
+                onRefreshCaches = onRefreshCaches,
+                onOpenCacheDialog = onOpenCacheDialog,
+                onDismissCacheDialog = onDismissCacheDialog,
+                onConfirmWipeCaches = onConfirmWipeCaches,
+                onDismissRebootDialog = onDismissRebootDialog,
+                onConfirmReboot = onConfirmReboot,
                 onDismissNotice = onDismissNotice,
                 onClearLog = onClearLog,
             )
@@ -496,10 +501,12 @@ private fun TogiMainScreen(
     onReloadPackages: () -> Unit,
     onStartDexopt: () -> Unit,
     onCancelTask: () -> Unit,
-    onRefreshDalvik: () -> Unit,
-    onRequestClearDalvik: () -> Unit,
-    onDismissClearDalvik: () -> Unit,
-    onConfirmClearDalvik: () -> Unit,
+    onRefreshCaches: () -> Unit,
+    onOpenCacheDialog: () -> Unit,
+    onDismissCacheDialog: () -> Unit,
+    onConfirmWipeCaches: (Boolean, Boolean, Boolean) -> Unit,
+    onDismissRebootDialog: () -> Unit,
+    onConfirmReboot: () -> Unit,
     onDismissNotice: () -> Unit,
     onClearLog: () -> Unit,
 ) {
@@ -846,6 +853,18 @@ private fun TogiMainScreen(
                 }
             }
 
+            val caches = state.cacheStats
+            fun formatStat(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
+                !state.privilege.hasRoot -> "Root required"
+                state.loadingCaches -> "Scanning..."
+                !caches.loaded -> "Tap rescan"
+                !stat.exists -> "Not present"
+                else -> "${DexoptEngine.formatBytes(stat.bytes)} (${stat.files} files)"
+            }
+            val dalvikLabel = formatStat(caches.dalvik)
+            val resourceLabel = formatStat(caches.resource)
+            val packageLabel = formatStat(caches.packageCache)
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -854,42 +873,61 @@ private fun TogiMainScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Dalvik Cache", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("/data/dalvik-cache (Root only)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("System Caches", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Dalvik/ART, Resource, and Package (Root only; preserves SELinux labels)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(
-                        onClick = onRefreshDalvik,
-                        enabled = state.privilege.hasRoot && !state.loadingDalvik && !state.runtime.isRunning,
+                        onClick = onRefreshCaches,
+                        enabled = state.privilege.hasRoot && !state.loadingCaches && !state.runtime.isRunning,
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan Dalvik cache", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan system caches", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
-                val statsText = when {
-                    !state.privilege.hasRoot -> "Root access is required to inspect or clear /data/dalvik-cache."
-                    state.loadingDalvik -> "Measuring /data/dalvik-cache..."
-                    !state.dalvikStats.loaded -> state.dalvikStats.error.ifBlank { "Tap refresh to measure /data/dalvik-cache." }
-                    !state.dalvikStats.exists -> "Directory /data/dalvik-cache does not exist on this device."
-                    else -> "${DexoptEngine.formatBytes(state.dalvikStats.bytes)} across ${state.dalvikStats.files} files. Arch and profile folders are preserved."
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "${DexoptEngine.CACHE_PATH_DALVIK}: $dalvikLabel",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${DexoptEngine.CACHE_PATH_RESOURCE}: $resourceLabel",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${DexoptEngine.CACHE_PATH_PACKAGE}: $packageLabel",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Text(
-                    text = statsText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (state.dalvikStats.error.isNotBlank() && state.privilege.hasRoot && !state.loadingDalvik) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+
+                if (caches.error.isNotBlank() && state.privilege.hasRoot && !state.loadingCaches) {
+                    Text(caches.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
 
                 OutlinedButton(
-                    onClick = onRequestClearDalvik,
+                    onClick = onOpenCacheDialog,
                     enabled = state.privilege.hasRoot && !state.runtime.isRunning,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Clear Dalvik Cache")
+                    Text("Clean Caches")
                 }
             }
 
@@ -1004,26 +1042,166 @@ private fun TogiMainScreen(
         )
     }
 
-    if (state.showDalvikConfirm) {
+    if (state.showCacheDialog) {
+        var cleanDalvik by remember { mutableStateOf(true) }
+        var cleanResource by remember { mutableStateOf(false) }
+        var cleanPackage by remember { mutableStateOf(false) }
+        var showAdvanced by remember { mutableStateOf(false) }
+        val caches = state.cacheStats
+        fun detailSize(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
+            state.loadingCaches -> "Scanning..."
+            !caches.loaded -> "Unknown size"
+            !stat.exists -> "Not present"
+            else -> DexoptEngine.formatBytes(stat.bytes)
+        }
         AlertDialog(
-            onDismissRequest = onDismissClearDalvik,
-            title = { Text("Clear Dalvik Cache?") },
+            onDismissRequest = onDismissCacheDialog,
+            title = { Text("Clean System Caches") },
             text = {
-                Text(
-                    "Deletes regular files inside /data/dalvik-cache while keeping arch and profile directories intact. " +
-                        "The next reboot will take longer while Android rebuilds compiled artifacts.",
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Only files inside each folder are removed so directory permissions and SELinux contexts stay intact. Reboot afterward so Android rebuilds these caches.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    CacheTargetCheckboxRow(
+                        title = "Dalvik / ART Cache",
+                        path = "${DexoptEngine.CACHE_PATH_DALVIK}/",
+                        detail = detailSize(caches.dalvik),
+                        checked = cleanDalvik,
+                        onCheckedChange = { cleanDalvik = it },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .semantics { stateDescription = if (showAdvanced) "Expanded" else "Collapsed" }
+                            .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Advanced Options (Resource & Package)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CacheTargetCheckboxRow(
+                                title = "Resource Cache",
+                                path = "${DexoptEngine.CACHE_PATH_RESOURCE}/",
+                                detail = "RRO overlays & theme cache, ${detailSize(caches.resource)}",
+                                checked = cleanResource,
+                                onCheckedChange = { cleanResource = it },
+                            )
+                            CacheTargetCheckboxRow(
+                                title = "Package Cache",
+                                path = "${DexoptEngine.CACHE_PATH_PACKAGE}/",
+                                detail = "Parsed APK manifest cache, ${detailSize(caches.packageCache)}",
+                                checked = cleanPackage,
+                                onCheckedChange = { cleanPackage = it },
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
-                Button(onClick = onConfirmClearDalvik) {
-                    Text("Clear cache")
+                Button(
+                    onClick = { onConfirmWipeCaches(cleanDalvik, cleanResource, cleanPackage) },
+                    enabled = cleanDalvik || cleanResource || cleanPackage,
+                ) {
+                    Text("Wipe Selected")
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissClearDalvik) {
+                TextButton(onClick = onDismissCacheDialog) {
                     Text("Cancel")
                 }
             },
         )
+    }
+
+    if (state.showPostWipeRebootDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissRebootDialog,
+            title = { Text("Reboot Recommended") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.postWipeSummary.isNotBlank()) {
+                        Text(
+                            text = state.postWipeSummary,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "Android rebuilds Dalvik/ART, overlay, and package caches on boot. Continuing without rebooting may cause temporary app lag or resource glitches. First boot after wipe takes 1-3 minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirmReboot) {
+                    Text("Reboot Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRebootDialog) {
+                    Text("Reboot Later")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CacheTargetCheckboxRow(
+    title: String,
+    path: String,
+    detail: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(
+                path,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

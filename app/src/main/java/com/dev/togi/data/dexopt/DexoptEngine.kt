@@ -8,6 +8,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 object DexoptEngine {
     val VALID_PKG_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+    const val CACHE_PATH_DALVIK = "/data/dalvik-cache"
+    const val CACHE_PATH_RESOURCE = "/data/resource-cache"
+    const val CACHE_PATH_PACKAGE = "/data/system/package_cache"
 
     fun isValidPackageName(pkg: String): Boolean = VALID_PKG_RE.matches(pkg.trim())
 
@@ -100,61 +103,85 @@ object DexoptEngine {
         """.trimIndent()
     }
 
-    fun buildScanDalvikCacheScript(): String = """
-        p="/data/dalvik-cache"
-        if [ -d "${'$'}p" ] && [ ! -L "${'$'}p" ]; then
-          set -- ${'$'}(du -sk "${'$'}p" 2>/dev/null)
-          kb="${'$'}{1:-0}"
-          case "${'$'}kb" in ''|*[!0-9]*) kb=0 ;; esac
-          files="${'$'}(find "${'$'}p" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
-          case "${'$'}files" in ''|*[!0-9]*) files=0 ;; esac
-          echo "DALVIK|1|${'$'}kb|${'$'}files"
-        else
-          echo "DALVIK|0|0|0"
-        fi
+    fun buildScanSystemCachesScript(): String = """
+        scan_cache() {
+          key="${'$'}1"
+          p="${'$'}2"
+          if [ -d "${'$'}p" ] && [ ! -L "${'$'}p" ]; then
+            set -- ${'$'}(du -sk "${'$'}p" 2>/dev/null)
+            kb="${'$'}{1:-0}"
+            case "${'$'}kb" in ''|*[!0-9]*) kb=0 ;; esac
+            files="${'$'}(find "${'$'}p" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
+            case "${'$'}files" in ''|*[!0-9]*) files=0 ;; esac
+            echo "CACHE|${'$'}key|1|${'$'}kb|${'$'}files"
+          else
+            echo "CACHE|${'$'}key|0|0|0"
+          fi
+        }
+        scan_cache dalvik "$CACHE_PATH_DALVIK"
+        scan_cache resource "$CACHE_PATH_RESOURCE"
+        scan_cache package "$CACHE_PATH_PACKAGE"
     """.trimIndent()
 
-    fun parseDalvikCacheLines(lines: List<String>): DalvikCacheStats {
-        val row = lines.lastOrNull { it.startsWith("DALVIK|") }
-            ?: return DalvikCacheStats(
-                loaded = false,
-                error = "Could not inspect /data/dalvik-cache. Root access is required.",
-            )
-        val parts = row.split('|')
-        if (parts.size < 4) {
-            return DalvikCacheStats(loaded = false, error = "Unexpected output reading /data/dalvik-cache.")
+    fun parseSystemCacheLines(lines: List<String>): SystemCacheStats {
+        fun parseEntry(key: String, path: String): CacheDirStats? {
+            val row = lines.lastOrNull { it.startsWith("CACHE|$key|") } ?: return null
+            val parts = row.split('|')
+            if (parts.size < 5) return null
+            val exists = parts[2].trim() == "1"
+            val kb = parts[3].trim().toLongOrNull()?.coerceIn(0L, Long.MAX_VALUE / 1024L) ?: 0L
+            val files = parts[4].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            return CacheDirStats(path = path, exists = exists, bytes = kb * 1024L, files = files)
         }
-        val exists = parts[1].trim() == "1"
-        val kb = parts[2].trim().toLongOrNull()?.coerceIn(0L, Long.MAX_VALUE / 1024L) ?: 0L
-        val files = parts[3].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-        return DalvikCacheStats(
-            exists = exists,
-            bytes = kb * 1024L,
-            files = files,
+        val dalvik = parseEntry("dalvik", CACHE_PATH_DALVIK)
+        val resource = parseEntry("resource", CACHE_PATH_RESOURCE)
+        val pkg = parseEntry("package", CACHE_PATH_PACKAGE)
+        if (dalvik == null && resource == null && pkg == null) {
+            return SystemCacheStats(
+                loaded = false,
+                error = "Could not inspect system cache directories. Root access is required.",
+            )
+        }
+        return SystemCacheStats(
+            dalvik = dalvik ?: CacheDirStats(CACHE_PATH_DALVIK),
+            resource = resource ?: CacheDirStats(CACHE_PATH_RESOURCE),
+            packageCache = pkg ?: CacheDirStats(CACHE_PATH_PACKAGE),
             loaded = true,
         )
     }
 
     /**
-     * Deletes only regular files inside /data/dalvik-cache at any depth while keeping
-     * arch and profile directories intact so Android SELinux labels remain valid.
+     * Deletes only entries inside selected cache directories while keeping root folders
+     * (and Dalvik arch/profile subdirs) intact so SELinux labels remain valid.
      */
-    fun buildDalvikWipeScript(): String = """
-        rc=0
-        if [ -d /data/dalvik-cache ] && [ ! -L /data/dalvik-cache ]; then
-          find /data/dalvik-cache -type f -exec rm -f {} + 2>&1 || rc=1
-          sync
-          if [ "${'$'}rc" -eq 0 ]; then
-            echo "Cleared /data/dalvik-cache files (arch & profile dirs preserved)."
-          else
-            echo "! Dalvik cache wipe finished with partial errors."
-          fi
-        else
-          echo "! /data/dalvik-cache not found or symlink blocked."
-          rc=2
-        fi
-        exit "${'$'}rc"
-    """.trimIndent()
+    fun buildSystemCachesWipeScript(
+        dalvik: Boolean,
+        resource: Boolean,
+        packageCache: Boolean,
+    ): String {
+        if (!dalvik && !resource && !packageCache) {
+            return "echo '! No cache targets selected.'; exit 2"
+        }
+        return buildString {
+            appendLine("rc=0")
+            appendLine("wipe_cache_dir() {")
+            appendLine("  label=\"\$1\"; dir=\"\$2\"; keep_subdirs=\"\$3\"")
+            appendLine("  if [ ! -e \"\$dir\" ]; then echo \"- \$label (\$dir): not present, skipped\"; return 0; fi")
+            appendLine("  if [ ! -d \"\$dir\" ] || [ -L \"\$dir\" ]; then echo \"! \$label (\$dir): symlink or non-directory blocked\"; rc=1; return 0; fi")
+            appendLine("  find \"\$dir\" -mindepth 1 -depth -type f -exec rm -f {} + 2>&1 || rc=1")
+            appendLine("  find \"\$dir\" -mindepth 1 -depth -type l -exec rm -f {} + 2>&1 || rc=1")
+            appendLine("  if [ \"\$keep_subdirs\" = \"0\" ]; then")
+            appendLine("    find \"\$dir\" -mindepth 1 -depth -type d -exec rmdir {} + 2>/dev/null || true")
+            appendLine("  fi")
+            appendLine("  echo \"- Cleared \$label (\$dir/*; root dir & SELinux preserved)\"")
+            appendLine("}")
+            if (dalvik) appendLine("wipe_cache_dir 'Dalvik/ART Cache' '$CACHE_PATH_DALVIK' 1")
+            if (resource) appendLine("wipe_cache_dir 'Resource Cache' '$CACHE_PATH_RESOURCE' 0")
+            if (packageCache) appendLine("wipe_cache_dir 'Package Cache' '$CACHE_PATH_PACKAGE' 0")
+            appendLine("sync")
+            appendLine("exit \"\$rc\"")
+        }.trimEnd()
+    }
 
     suspend fun listInstalledUserPackagesChecked(): Result<List<String>> = withContext(Dispatchers.IO) {
         val script = """
@@ -191,39 +218,55 @@ object DexoptEngine {
         )
     }
 
-    suspend fun readDalvikCacheStats(): DalvikCacheStats = withContext(Dispatchers.IO) {
+    suspend fun readSystemCacheStats(): SystemCacheStats = withContext(Dispatchers.IO) {
         if (!ShellRunner.hasRootNow()) {
-            return@withContext DalvikCacheStats(
+            return@withContext SystemCacheStats(
                 loaded = false,
-                error = "Root access is required to inspect or clear /data/dalvik-cache.",
+                error = "Root access is required to inspect or clear system caches.",
             )
         }
-        val (rc, lines) = ShellRunner.runRootCaptureChecked(buildScanDalvikCacheScript(), timeoutSeconds = 8L)
-        if (rc != 0 && lines.none { it.startsWith("DALVIK|") }) {
-            return@withContext DalvikCacheStats(
+        val (rc, lines) = ShellRunner.runRootCaptureChecked(buildScanSystemCachesScript(), timeoutSeconds = 10L)
+        if (rc != 0 && lines.none { it.startsWith("CACHE|") }) {
+            return@withContext SystemCacheStats(
                 loaded = false,
-                error = "Failed to inspect /data/dalvik-cache (exit $rc).",
+                error = "Failed to inspect system caches (exit $rc).",
             )
         }
-        parseDalvikCacheLines(lines)
+        parseSystemCacheLines(lines)
     }
 
-    suspend fun wipeDalvikCache(
+    suspend fun wipeSystemCaches(
+        dalvik: Boolean,
+        resource: Boolean,
+        packageCache: Boolean,
         activeProcessRef: AtomicReference<Process?>,
         isCancelled: () -> Boolean,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         if (!ShellRunner.hasRootNow()) {
-            onLine("! Root access is required to clear /data/dalvik-cache.")
+            onLine("! Root access is required to clear system caches.")
             return@withContext 2
         }
         ShellRunner.runRootStreaming(
-            script = buildDalvikWipeScript(),
+            script = buildSystemCachesWipeScript(dalvik, resource, packageCache),
             onLine = onLine,
             timeoutSeconds = 60L,
             activeProcessRef = activeProcessRef,
             isCancelled = isCancelled,
         )
+    }
+
+    suspend fun rebootSystem(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!ShellRunner.hasRootNow()) {
+            return@withContext Result.failure(IllegalStateException("Root access is required to reboot."))
+        }
+        val out = mutableListOf<String>()
+        val rc = ShellRunner.runRootStreaming("svc power reboot || reboot", { out += it }, timeoutSeconds = 10L)
+        if (rc == 0) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(out.lastOrNull { it.isNotBlank() } ?: "Reboot command failed (exit $rc)."))
+        }
     }
 
     fun formatBytes(bytes: Long): String {

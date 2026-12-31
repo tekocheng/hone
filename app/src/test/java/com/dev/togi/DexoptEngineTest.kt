@@ -38,24 +38,42 @@ class DexoptEngineTest {
     }
 
     @Test
-    fun dalvikStatsParserAndWipeScriptPreserveDirectoryStructure() {
-        val stats = DexoptEngine.parseDalvikCacheLines(listOf("DALVIK|1|2048|17"))
+    fun systemCacheStatsParserAndWipeScriptPreserveRootDirectories() {
+        val stats = DexoptEngine.parseSystemCacheLines(
+            listOf(
+                "CACHE|dalvik|1|2048|17",
+                "CACHE|resource|1|512|4",
+                "CACHE|package|0|0|0",
+            ),
+        )
         assertTrue(stats.loaded)
-        assertTrue(stats.exists)
-        assertEquals(2048L * 1024L, stats.bytes)
-        assertEquals(17L, stats.files)
+        assertTrue(stats.dalvik.exists)
+        assertEquals(2048L * 1024L, stats.dalvik.bytes)
+        assertEquals(17L, stats.dalvik.files)
+        assertTrue(stats.resource.exists)
+        assertEquals(512L * 1024L, stats.resource.bytes)
+        assertFalse(stats.packageCache.exists)
 
-        val overflowSafe = DexoptEngine.parseDalvikCacheLines(listOf("DALVIK|1|999999999999999999|1"))
-        assertTrue(overflowSafe.bytes >= 0L)
+        val overflowSafe = DexoptEngine.parseSystemCacheLines(listOf("CACHE|dalvik|1|999999999999999999|1"))
+        assertTrue(overflowSafe.dalvik.bytes >= 0L)
 
-        val missing = DexoptEngine.parseDalvikCacheLines(emptyList())
+        val missing = DexoptEngine.parseSystemCacheLines(emptyList())
         assertFalse(missing.loaded)
         assertTrue(missing.error.isNotBlank())
 
-        val wipe = DexoptEngine.buildDalvikWipeScript()
-        assertTrue(wipe.contains("[ ! -L /data/dalvik-cache ]"))
-        assertTrue(wipe.contains("find /data/dalvik-cache -type f -exec rm -f {} +"))
-        assertFalse(wipe.contains("rm -rf /data/dalvik-cache"))
+        val none = DexoptEngine.buildSystemCachesWipeScript(dalvik = false, resource = false, packageCache = false)
+        assertTrue(none.contains("exit 2"))
+
+        val dalvikOnly = DexoptEngine.buildSystemCachesWipeScript(dalvik = true, resource = false, packageCache = false)
+        assertTrue(dalvikOnly.contains("'${DexoptEngine.CACHE_PATH_DALVIK}' 1"))
+        assertFalse(dalvikOnly.contains(DexoptEngine.CACHE_PATH_RESOURCE))
+        assertFalse(dalvikOnly.contains(DexoptEngine.CACHE_PATH_PACKAGE))
+
+        val all = DexoptEngine.buildSystemCachesWipeScript(dalvik = true, resource = true, packageCache = true)
+        assertTrue(all.contains("[ ! -d \"\$dir\" ] || [ -L \"\$dir\" ]"))
+        assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_RESOURCE}' 0"))
+        assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_PACKAGE}' 0"))
+        assertFalse(all.contains("rm -rf"))
     }
 
     @Test

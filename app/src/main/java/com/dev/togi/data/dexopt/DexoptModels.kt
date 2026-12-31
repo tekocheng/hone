@@ -28,10 +28,18 @@ enum class DexoptTarget(val label: String) {
 }
 
 @Immutable
-data class DalvikCacheStats(
+data class CacheDirStats(
+    val path: String,
     val exists: Boolean = false,
     val bytes: Long = 0L,
     val files: Long = 0L,
+)
+
+@Immutable
+data class SystemCacheStats(
+    val dalvik: CacheDirStats = CacheDirStats("/data/dalvik-cache"),
+    val resource: CacheDirStats = CacheDirStats("/data/resource-cache"),
+    val packageCache: CacheDirStats = CacheDirStats("/data/system/package_cache"),
     val loaded: Boolean = false,
     val error: String = "",
 )
