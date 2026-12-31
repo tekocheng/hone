@@ -132,8 +132,11 @@ class AppCacheEngineTest {
             val targetFile = File(tmpRoot, "target_dir/untouched.txt").apply { writeText("keep") }
 
             val generated = AppCacheEngine.buildClearAppCachesScript(hasRoot = true)
-            val wipeFn = Regex("""wipe_dir\(\) \{[\s\S]*?return "\$_ok"\s*\}""").find(generated)?.value
-                ?: error("wipe_dir() not found in generated script")
+            val fnStart = generated.indexOf("wipe_dir() {")
+            val retIdx = generated.indexOf("return \"\$_ok\"", fnStart)
+            assertTrue("wipe_dir() not found in generated script", fnStart >= 0 && retIdx > fnStart)
+            val fnEnd = generated.indexOf("}", retIdx) + 1
+            val wipeFn = generated.substring(fnStart, fnEnd)
             val cmd = """
                 $wipeFn
                 wipe_dir '${realDir.absolutePath}'
