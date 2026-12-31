@@ -7,21 +7,36 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
 object DexoptEngine {
-    private val SAFE_PKG_RE = Regex("[^A-Za-z0-9._]")
+    val VALID_PKG_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+    fun isValidPackageName(pkg: String): Boolean = VALID_PKG_RE.matches(pkg.trim())
+
+    fun parseSummaryLine(line: String): Pair<Int, Int>? {
+        if (!line.startsWith("DEXOPT_SUMMARY|")) return null
+        val p = line.split('|')
+        val ok = p.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: return null
+        val total = p.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: return null
+        return ok to total
+    }
 
     fun buildDexoptScript(
         mode: DexoptMode,
         target: DexoptTarget,
         packageName: String = "",
     ): String {
-        val cleanPkg = packageName.trim().replace(SAFE_PKG_RE, "")
+        val cleanPkg = packageName.trim()
         if (mode == DexoptMode.BG_JOB) {
             return """
                 echo "DEXOPT_PROGRESS|0|1|bg-dexopt-job"
                 echo "Running Android background dexopt job..."
                 pm bg-dexopt-job 2>&1
                 rc=${'$'}?
-                echo "DEXOPT_PROGRESS|1|1|done"
+                if [ "${'$'}rc" -eq 0 ]; then
+                  echo "DEXOPT_PROGRESS|1|1|done"
+                  echo "DEXOPT_SUMMARY|1|1"
+                else
+                  echo "DEXOPT_SUMMARY|0|1"
+                fi
                 exit ${'$'}rc
             """.trimIndent()
         }
@@ -31,22 +46,36 @@ object DexoptEngine {
             "cmd package compile -m ${mode.cliValue} -f"
         }
         if (target == DexoptTarget.SINGLE_APP) {
-            if (cleanPkg.isEmpty()) return "echo '! No package selected'; exit 2"
+            if (!isValidPackageName(cleanPkg)) {
+                return "echo '! Invalid or empty package name.'; exit 2"
+            }
+            val qPkg = ShellRunner.shellQuote(cleanPkg)
             return """
                 echo "DEXOPT_PROGRESS|0|1|$cleanPkg"
                 echo "Compiling $cleanPkg (${mode.cliValue})..."
-                $compileCmd ${ShellRunner.shellQuote(cleanPkg)} 2>&1
+                $compileCmd $qPkg 2>&1
                 rc=${'$'}?
-                echo "DEXOPT_PROGRESS|1|1|$cleanPkg"
+                if [ "${'$'}rc" -eq 0 ]; then
+                  echo "DEXOPT_PROGRESS|1|1|$cleanPkg"
+                  echo "DEXOPT_SUMMARY|1|1"
+                else
+                  echo "DEXOPT_SUMMARY|0|1"
+                fi
                 exit ${'$'}rc
             """.trimIndent()
         }
         val listFlag = if (target == DexoptTarget.USER_APPS) "-3" else ""
         return """
-            pkgs="${'$'}(pm list packages $listFlag 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort)"
+            raw_pkgs="${'$'}(pm list packages $listFlag 2>&1)"
+            pm_rc=${'$'}?
+            if [ "${'$'}pm_rc" -ne 0 ]; then
+              echo "! pm list packages failed (exit ${'$'}pm_rc): ${'$'}(printf '%s\n' "${'$'}raw_pkgs" | head -n1)"
+              exit 2
+            fi
+            pkgs="${'$'}(printf '%s\n' "${'$'}raw_pkgs" | tr -d '\r' | sed -n 's/^package://p' | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' | sort -u)"
             total="${'$'}(printf '%s\n' "${'$'}pkgs" | grep -c '.')"
             if [ "${'$'}{total:-0}" -le 0 ]; then
-              echo "! No packages returned by pm list packages."
+              echo "! No valid packages returned by pm list packages."
               exit 2
             fi
             echo "DEXOPT_PROGRESS|0|${'$'}total|starting"
@@ -55,14 +84,17 @@ object DexoptEngine {
             for pkg in ${'$'}pkgs; do
               [ -n "${'$'}pkg" ] || continue
               echo "DEXOPT_PROGRESS|${'$'}done_cnt|${'$'}total|${'$'}pkg"
-              if $compileCmd "${'$'}pkg" >/dev/null 2>&1; then
+              _out="${'$'}($compileCmd "${'$'}pkg" 2>&1)"
+              if [ ${'$'}? -eq 0 ]; then
                 ok_cnt=${'$'}((ok_cnt + 1))
               else
-                echo "! Skipped/failed: ${'$'}pkg"
+                _reason="${'$'}(printf '%s\n' "${'$'}_out" | head -n1 | tr '\r\n' '  ')"
+                echo "! Failed: ${'$'}pkg (${'$'}{_reason:-compile error})"
               fi
               done_cnt=${'$'}((done_cnt + 1))
             done
             echo "DEXOPT_PROGRESS|${'$'}done_cnt|${'$'}total|done"
+            echo "DEXOPT_SUMMARY|${'$'}ok_cnt|${'$'}total"
             echo "Completed: ${'$'}ok_cnt / ${'$'}total packages (${mode.cliValue})."
             [ "${'$'}ok_cnt" -gt 0 ] || exit 1
         """.trimIndent()
@@ -71,7 +103,8 @@ object DexoptEngine {
     fun buildScanDalvikCacheScript(): String = """
         p="/data/dalvik-cache"
         if [ -d "${'$'}p" ] && [ ! -L "${'$'}p" ]; then
-          kb="${'$'}(du -sk "${'$'}p" 2>/dev/null | awk '{print ${'$'}1}')"
+          set -- ${'$'}(du -sk "${'$'}p" 2>/dev/null)
+          kb="${'$'}{1:-0}"
           case "${'$'}kb" in ''|*[!0-9]*) kb=0 ;; esac
           files="${'$'}(find "${'$'}p" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
           case "${'$'}files" in ''|*[!0-9]*) files=0 ;; esac
@@ -92,7 +125,7 @@ object DexoptEngine {
             return DalvikCacheStats(loaded = false, error = "Unexpected output reading /data/dalvik-cache.")
         }
         val exists = parts[1].trim() == "1"
-        val kb = parts[2].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val kb = parts[2].trim().toLongOrNull()?.coerceIn(0L, Long.MAX_VALUE / 1024L) ?: 0L
         val files = parts[3].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         return DalvikCacheStats(
             exists = exists,
@@ -103,14 +136,13 @@ object DexoptEngine {
     }
 
     /**
-     * Deletes only files inside /data/dalvik-cache while keeping arch and profile subdirectories
-     * intact so Android SELinux labels remain valid on the next boot.
+     * Deletes only regular files inside /data/dalvik-cache at any depth while keeping
+     * arch and profile directories intact so Android SELinux labels remain valid.
      */
     fun buildDalvikWipeScript(): String = """
         rc=0
         if [ -d /data/dalvik-cache ] && [ ! -L /data/dalvik-cache ]; then
-          find /data/dalvik-cache -mindepth 2 -maxdepth 3 -type f -exec rm -f {} + 2>&1 || rc=1
-          find /data/dalvik-cache -mindepth 1 -maxdepth 1 -type f -exec rm -f {} + 2>&1 || rc=1
+          find /data/dalvik-cache -type f -exec rm -f {} + 2>&1 || rc=1
           sync
           if [ "${'$'}rc" -eq 0 ]; then
             echo "Cleared /data/dalvik-cache files (arch & profile dirs preserved)."
@@ -124,12 +156,22 @@ object DexoptEngine {
         exit "${'$'}rc"
     """.trimIndent()
 
-    suspend fun listInstalledUserPackages(): List<String> = withContext(Dispatchers.IO) {
-        val lines = ShellRunner.runShellCapture(
-            "pm list packages -3 2>/dev/null | tr -d '\\r' | sed 's/^package://' | sort",
-            timeoutSeconds = 10L,
-        )
-        lines.map { it.trim() }.filter { it.isNotEmpty() && !it.contains(' ') }
+    suspend fun listInstalledUserPackagesChecked(): Result<List<String>> = withContext(Dispatchers.IO) {
+        val script = """
+            raw="${'$'}(pm list packages -3 2>&1)"
+            rc=${'$'}?
+            if [ "${'$'}rc" -ne 0 ]; then
+              printf '%s\n' "${'$'}raw" | head -n1
+              exit "${'$'}rc"
+            fi
+            printf '%s\n' "${'$'}raw" | tr -d '\r' | sed -n 's/^package://p' | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' | sort -u
+        """.trimIndent()
+        val (rc, lines) = ShellRunner.runShellCaptureChecked(script, timeoutSeconds = 12L)
+        if (rc != 0) {
+            val detail = lines.firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "exit $rc" }
+            return@withContext Result.failure(IllegalStateException("Package list failed ($detail)"))
+        }
+        Result.success(lines.map { it.trim() }.filter { isValidPackageName(it) })
     }
 
     suspend fun runDexoptCancellable(
@@ -137,6 +179,7 @@ object DexoptEngine {
         target: DexoptTarget,
         packageName: String,
         activeProcessRef: AtomicReference<Process?>,
+        isCancelled: () -> Boolean,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         ShellRunner.runShellStreaming(
@@ -144,6 +187,7 @@ object DexoptEngine {
             onLine = onLine,
             timeoutSeconds = 1800L,
             activeProcessRef = activeProcessRef,
+            isCancelled = isCancelled,
         )
     }
 
@@ -166,6 +210,7 @@ object DexoptEngine {
 
     suspend fun wipeDalvikCache(
         activeProcessRef: AtomicReference<Process?>,
+        isCancelled: () -> Boolean,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         if (!ShellRunner.hasRootNow()) {
@@ -177,6 +222,7 @@ object DexoptEngine {
             onLine = onLine,
             timeoutSeconds = 60L,
             activeProcessRef = activeProcessRef,
+            isCancelled = isCancelled,
         )
     }
 
@@ -188,5 +234,12 @@ object DexoptEngine {
             safe >= 1024L -> String.format(Locale.US, "%.0f KiB", safe / 1024.0)
             else -> "$safe B"
         }
+    }
+
+    fun formatDuration(elapsedMs: Long): String {
+        val totalSec = (elapsedMs.coerceAtLeast(0L)) / 1000L
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return if (mins > 0L) "${mins}m ${secs}s" else "${secs}s"
     }
 }

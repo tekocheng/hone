@@ -1,13 +1,28 @@
 package com.dev.togi.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,17 +31,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,25 +73,40 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dev.togi.data.dexopt.DexoptEngine
 import com.dev.togi.data.dexopt.DexoptMode
 import com.dev.togi.data.dexopt.DexoptTarget
+import com.dev.togi.data.dexopt.ThemePreference
 import com.dev.togi.data.shell.ShizukuStatus
 import com.dev.togi.ui.components.DropdownOption
 import com.dev.togi.ui.components.TogiDropdown
 
 @Composable
-fun TogiScreen(
+fun TogiRoot(
     state: TogiUiState,
-    onToggleTheme: (Boolean) -> Unit,
+    onSetTheme: (ThemePreference) -> Unit,
+    onCycleTheme: (Boolean) -> Unit,
+    onSetWizardStep: (Int) -> Unit,
+    onOpenWizard: () -> Unit,
+    onCompleteWizard: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onRefreshAccess: () -> Unit,
     onRequestShizuku: () -> Unit,
     onSelectMode: (DexoptMode) -> Unit,
     onSelectTarget: (DexoptTarget) -> Unit,
+    onOpenPackagePicker: () -> Unit,
+    onDismissPackagePicker: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectPackage: (String) -> Unit,
     onReloadPackages: () -> Unit,
@@ -77,9 +116,345 @@ fun TogiScreen(
     onRequestClearDalvik: () -> Unit,
     onDismissClearDalvik: () -> Unit,
     onConfirmClearDalvik: () -> Unit,
+    onDismissNotice: () -> Unit,
     onClearLog: () -> Unit,
 ) {
-    val isDark = state.darkTheme ?: isSystemInDarkTheme()
+    AnimatedContent(
+        targetState = state.setupCompleted,
+        transitionSpec = {
+            (fadeIn(tween(240)) + slideInHorizontally(tween(280)) { if (targetState) it / 8 else -it / 8 })
+                .togetherWith(fadeOut(tween(180)))
+        },
+        label = "setup_or_main",
+    ) { setupDone ->
+        if (!setupDone) {
+            TogiSetupWizard(
+                state = state,
+                onSetTheme = onSetTheme,
+                onStepChange = onSetWizardStep,
+                onRefreshAccess = onRefreshAccess,
+                onRequestShizuku = onRequestShizuku,
+                onRequestNotifications = onRequestNotifications,
+                onFinish = onCompleteWizard,
+            )
+        } else {
+            TogiMainScreen(
+                state = state,
+                onCycleTheme = onCycleTheme,
+                onOpenWizard = onOpenWizard,
+                onRequestNotifications = onRequestNotifications,
+                onRefreshAccess = onRefreshAccess,
+                onRequestShizuku = onRequestShizuku,
+                onSelectMode = onSelectMode,
+                onSelectTarget = onSelectTarget,
+                onOpenPackagePicker = onOpenPackagePicker,
+                onDismissPackagePicker = onDismissPackagePicker,
+                onQueryChange = onQueryChange,
+                onSelectPackage = onSelectPackage,
+                onReloadPackages = onReloadPackages,
+                onStartDexopt = onStartDexopt,
+                onCancelTask = onCancelTask,
+                onRefreshDalvik = onRefreshDalvik,
+                onRequestClearDalvik = onRequestClearDalvik,
+                onDismissClearDalvik = onDismissClearDalvik,
+                onConfirmClearDalvik = onConfirmClearDalvik,
+                onDismissNotice = onDismissNotice,
+                onClearLog = onClearLog,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TogiSetupWizard(
+    state: TogiUiState,
+    onSetTheme: (ThemePreference) -> Unit,
+    onStepChange: (Int) -> Unit,
+    onRefreshAccess: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onFinish: () -> Unit,
+) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .safeDrawingPadding()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "研ぎ  Togi",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Step ${state.wizardStep + 1} of 3",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (state.wizardStep + 1) / 3f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                )
+            }
+
+            AnimatedContent(
+                targetState = state.wizardStep,
+                transitionSpec = {
+                    val forward = targetState >= initialState
+                    (fadeIn(tween(220)) + slideInHorizontally(tween(260)) { if (forward) it / 4 else -it / 4 })
+                        .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(tween(220)) { if (forward) -it / 4 else it / 4 })
+                        .using(SizeTransform(clip = false))
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                label = "wizard_step",
+            ) { step ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    when (step) {
+                        0 -> {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(64.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "研",
+                                        fontSize = 30.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Sharpen ART bytecode offline",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Togi runs Android dexopt/dexoat compilation and clears /data/dalvik-cache safely with no internet permission.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Appearance",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ThemePreference.entries.forEach { pref ->
+                                        val selected = state.themePref == pref
+                                        if (selected) {
+                                            Button(
+                                                onClick = { onSetTheme(pref) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp),
+                                            ) {
+                                                Text(pref.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { onSetTheme(pref) },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp),
+                                            ) {
+                                                Text(pref.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        1 -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Connect Root or Shizuku",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Dexopt works on both Root and Shizuku. Inspecting and wiping /data/dalvik-cache requires Root.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = if (state.checkingAccess) "Checking shell access..." else "Active backend: ${state.privilege.label}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (state.privilege.hasShell) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "Shizuku: ${state.shizukuStatus.label}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        if (state.shizukuStatus == ShizukuStatus.UNAUTHORIZED) {
+                                            Button(
+                                                onClick = onRequestShizuku,
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                            ) {
+                                                Text("Authorize Shizuku")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = onRefreshAccess,
+                                            enabled = !state.checkingAccess,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(if (state.checkingAccess) "Checking..." else "Recheck")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(64.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (state.notificationsAllowed) Icons.Rounded.CheckCircle else Icons.Rounded.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Dexopt status notifications",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (state.notificationsAllowed) {
+                                        "Notifications are allowed. You will see an ongoing elapsed timer, percentage, Stop action, and completion summary."
+                                    } else {
+                                        "Allow notifications so Togi can show live progress, a Stop button in the shade, and completion results."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!state.notificationsAllowed) {
+                                Button(
+                                    onClick = onRequestNotifications,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("Allow Notifications")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (state.wizardStep > 0) {
+                    OutlinedButton(
+                        onClick = { onStepChange(state.wizardStep - 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Back")
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (state.wizardStep < 2) onStepChange(state.wizardStep + 1) else onFinish()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text(if (state.wizardStep < 2) "Continue" else "Open Togi")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TogiMainScreen(
+    state: TogiUiState,
+    onCycleTheme: (Boolean) -> Unit,
+    onOpenWizard: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onRefreshAccess: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onSelectMode: (DexoptMode) -> Unit,
+    onSelectTarget: (DexoptTarget) -> Unit,
+    onOpenPackagePicker: () -> Unit,
+    onDismissPackagePicker: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSelectPackage: (String) -> Unit,
+    onReloadPackages: () -> Unit,
+    onStartDexopt: () -> Unit,
+    onCancelTask: () -> Unit,
+    onRefreshDalvik: () -> Unit,
+    onRequestClearDalvik: () -> Unit,
+    onDismissClearDalvik: () -> Unit,
+    onConfirmClearDalvik: () -> Unit,
+    onDismissNotice: () -> Unit,
+    onClearLog: () -> Unit,
+) {
+    val isDark = when (state.themePref) {
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+    }
     var logExpanded by remember { mutableStateOf(true) }
     val scroll = rememberScrollState()
 
@@ -97,6 +472,7 @@ fun TogiScreen(
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0),
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -112,31 +488,50 @@ fun TogiScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Togi",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = if (state.checkingAccess) "Checking shell access..." else "Access: ${state.privilege.label}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "研",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = "Togi",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = if (state.checkingAccess) "Checking shell access..." else state.privilege.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onRefreshAccess,
                         enabled = !state.checkingAccess && !state.runtime.isRunning,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Recheck shell access",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Recheck shell access", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { onToggleTheme(isDark) }) {
+                    IconButton(onClick = onOpenWizard, enabled = !state.runtime.isRunning) {
+                        Icon(Icons.Rounded.SettingsSuggest, contentDescription = "Open setup wizard", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { onCycleTheme(isDark) }) {
                         Icon(
                             imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                             contentDescription = if (isDark) "Switch to light theme" else "Switch to dark theme",
@@ -146,9 +541,9 @@ fun TogiScreen(
                 }
             }
 
-            if (!state.checkingAccess && !state.privilege.hasShell) {
+            AnimatedVisibility(visible = !state.checkingAccess && !state.privilege.hasShell) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
@@ -157,23 +552,19 @@ fun TogiScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Text("Shell access needed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Shell access needed",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Grant Root for both ART Dexopt and Dalvik cache cleanup, or authorize Shizuku for Dexopt.",
+                            "Shizuku: ${state.shizukuStatus.label}. Grant Root for Dexopt and Dalvik cache, or authorize Shizuku for Dexopt.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (state.shizukuStatus == ShizukuStatus.UNAUTHORIZED) {
-                                Button(onClick = onRequestShizuku) {
+                                Button(onClick = onRequestShizuku, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Text("Authorize Shizuku")
                                 }
                             }
-                            OutlinedButton(onClick = onRefreshAccess) {
+                            OutlinedButton(onClick = onRefreshAccess, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("Recheck")
                             }
                         }
@@ -181,32 +572,86 @@ fun TogiScreen(
                 }
             }
 
-            val bannerText = state.localError.ifBlank { state.runtime.statusBanner.orEmpty() }
-            if (bannerText.isNotBlank()) {
-                val isErr = state.localError.isNotBlank() || state.runtime.isBannerError
+            AnimatedVisibility(visible = !state.notificationsAllowed) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isErr) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = bannerText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Notifications disabled (progress alerts hidden).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRequestNotifications) {
+                            Text("Enable")
+                        }
+                    }
+                }
+            }
+
+            val bannerText = state.localNotice.ifBlank { state.runtime.statusBanner.orEmpty() }
+            AnimatedVisibility(
+                visible = bannerText.isNotBlank(),
+                enter = fadeIn(tween(180)) + expandVertically(),
+                exit = fadeOut(tween(140)) + shrinkVertically(),
+            ) {
+                val isErr = if (state.localNotice.isNotBlank()) state.localNoticeIsError else state.runtime.isBannerError
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isErr) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 4.dp),
+                        )
+                        if (state.localNotice.isNotBlank()) {
+                            IconButton(onClick = onDismissNotice) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Dismiss message",
+                                    tint = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
             // Primary focal card: ART Dexopt / Dexoat
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -216,7 +661,7 @@ fun TogiScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Compiles installed app bytecode via cmd package compile (Root or Shizuku).",
+                            text = "Runs cmd package compile with ongoing progress notifications.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -230,89 +675,85 @@ fun TogiScreen(
                         enabled = !state.runtime.isRunning,
                     )
 
-                    if (state.mode != DexoptMode.BG_JOB) {
-                        TogiDropdown(
-                            label = "Target packages",
-                            options = targetOptions,
-                            selectedValue = state.target,
-                            onSelect = onSelectTarget,
-                            enabled = !state.runtime.isRunning,
-                        )
+                    AnimatedVisibility(visible = state.mode != DexoptMode.BG_JOB) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            TogiDropdown(
+                                label = "Target packages",
+                                options = targetOptions,
+                                selectedValue = state.target,
+                                onSelect = onSelectTarget,
+                                enabled = !state.runtime.isRunning,
+                            )
 
-                        if (state.target == DexoptTarget.SINGLE_APP) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                            AnimatedVisibility(visible = state.target == DexoptTarget.SINGLE_APP) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "Package (${filteredPackages.size})",
+                                        text = "Selected package",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    TextButton(
-                                        onClick = onReloadPackages,
-                                        enabled = state.privilege.hasShell && !state.loadingPackages && !state.runtime.isRunning,
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = !state.runtime.isRunning && state.privilege.hasShell, role = Role.Button) {
+                                                onOpenPackagePicker()
+                                            },
                                     ) {
-                                        Text(if (state.loadingPackages) "Loading..." else "Reload")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Rounded.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = state.selectedPackage.ifBlank {
+                                                    if (state.packages.isEmpty()) "Tap to load apps..." else "Choose an app (${state.packages.size})"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
-                                }
-                                OutlinedTextField(
-                                    value = state.packageQuery,
-                                    onValueChange = onQueryChange,
-                                    label = { Text("Filter package name") },
-                                    singleLine = true,
-                                    enabled = !state.runtime.isRunning,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                when {
-                                    state.loadingPackages -> Text(
-                                        text = "Reading installed user packages...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    state.packagesError.isNotBlank() -> Text(
-                                        text = state.packagesError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                    filteredPackages.isEmpty() -> Text(
-                                        text = "No installed packages match that filter.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    else -> {
-                                        val pkgOptions = filteredPackages.take(80).map { DropdownOption(it, it) }
-                                        TogiDropdown(
-                                            label = "Selected package",
-                                            options = pkgOptions,
-                                            selectedValue = state.selectedPackage.takeIf { it in filteredPackages },
-                                            onSelect = onSelectPackage,
-                                            placeholder = "Choose a package",
-                                            enabled = !state.runtime.isRunning,
-                                        )
+                                    if (state.packagesError.isNotBlank()) {
+                                        Text(state.packagesError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                     }
                                 }
                             }
                         }
                     }
 
-                    if (state.runtime.isRunning) {
+                    AnimatedVisibility(visible = state.runtime.isRunning) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val total = state.runtime.total
                             val done = state.runtime.done
                             if (total > 0) {
                                 LinearProgressIndicator(
                                     progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
                                 )
                             } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                )
                             }
                             Text(
                                 text = if (total > 0) {
-                                    "${state.runtime.activeLabel}: $done / $total  ${state.runtime.currentPkg}"
+                                    "${state.runtime.activeLabel}: $done / $total · ${state.runtime.currentPkg}"
                                 } else {
                                     "${state.runtime.activeLabel}: ${state.runtime.currentPkg.ifBlank { "Running..." }}"
                                 },
@@ -324,40 +765,34 @@ fun TogiScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (state.runtime.isRunning) {
-                            OutlinedButton(
-                                onClick = onCancelTask,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                            ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Stop running task")
-                            }
-                        } else {
-                            Button(
-                                onClick = onStartDexopt,
-                                enabled = state.privilege.hasShell,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Run ${state.mode.label}")
-                            }
+                    if (state.runtime.isRunning) {
+                        OutlinedButton(
+                            onClick = onCancelTask,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Stop running task")
+                        }
+                    } else {
+                        Button(
+                            onClick = onStartDexopt,
+                            enabled = state.privilege.hasShell && !state.checkingAccess,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Run ${state.mode.label}")
                         }
                     }
                 }
             }
 
-            // Secondary section separated by whitespace & single hairline (avoids stacked identical card boxes).
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
@@ -366,26 +801,14 @@ fun TogiScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Dalvik Cache",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "/data/dalvik-cache (Root only)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text("Dalvik Cache", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("/data/dalvik-cache (Root only)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(
                         onClick = onRefreshDalvik,
                         enabled = state.privilege.hasRoot && !state.loadingDalvik && !state.runtime.isRunning,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Rescan Dalvik cache",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan Dalvik cache", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
 
@@ -409,7 +832,7 @@ fun TogiScreen(
                 OutlinedButton(
                     onClick = onRequestClearDalvik,
                     enabled = state.privilege.hasRoot && !state.runtime.isRunning,
-                    modifier = Modifier.heightIn(min = 46.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -420,44 +843,45 @@ fun TogiScreen(
             if (state.runtime.lines.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val totalLines = state.runtime.lines.size
+                    val headerLabel = if (totalLines > 60) "Output log (last 60 of $totalLines)" else "Output log ($totalLines)"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { logExpanded = !logExpanded }
-                            .padding(vertical = 4.dp),
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .semantics { stateDescription = if (logExpanded) "Expanded" else "Collapsed" }
+                            .clickable(role = Role.Button) { logExpanded = !logExpanded }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Output log (${state.runtime.lines.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Text(headerLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (!state.runtime.isRunning) {
-                                TextButton(onClick = onClearLog) {
-                                    Text("Clear")
-                                }
+                                TextButton(onClick = onClearLog) { Text("Clear") }
                             }
                             Icon(
                                 imageVector = if (logExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = if (logExpanded) "Collapse log" else "Expand log",
+                                contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                     AnimatedVisibility(visible = logExpanded) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = state.runtime.lines.takeLast(60).joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(12.dp),
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = state.runtime.lines.takeLast(60).joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -467,13 +891,73 @@ fun TogiScreen(
         }
     }
 
+    if (state.showPackagePicker) {
+        AlertDialog(
+            onDismissRequest = onDismissPackagePicker,
+            title = { Text("Choose package (${filteredPackages.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = state.packageQuery,
+                        onValueChange = onQueryChange,
+                        label = { Text("Filter package name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    when {
+                        state.loadingPackages -> Text("Reading installed user packages...", style = MaterialTheme.typography.bodySmall)
+                        state.packagesError.isNotBlank() -> Text(state.packagesError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        filteredPackages.isEmpty() -> Text("No packages match that filter.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else -> LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                        ) {
+                            items(filteredPackages, key = { it }) { pkg ->
+                                val selected = pkg == state.selectedPackage
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.Button) { onSelectPackage(pkg) }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = pkg,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onReloadPackages, enabled = !state.loadingPackages) {
+                    Text("Reload")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissPackagePicker) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
     if (state.showDalvikConfirm) {
         AlertDialog(
             onDismissRequest = onDismissClearDalvik,
             title = { Text("Clear Dalvik Cache?") },
             text = {
                 Text(
-                    "This deletes files inside /data/dalvik-cache while keeping arch and profile directories intact. " +
+                    "Deletes regular files inside /data/dalvik-cache while keeping arch and profile directories intact. " +
                         "The next reboot will take longer while Android rebuilds compiled artifacts.",
                 )
             },

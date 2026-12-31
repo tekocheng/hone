@@ -30,6 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +55,7 @@ fun <T> TogiDropdown(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val active = options.firstOrNull { it.value == selectedValue }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     val canOpen = enabled && options.isNotEmpty()
 
     Column(
@@ -74,7 +77,10 @@ fun <T> TogiDropdown(
                     .heightIn(min = 48.dp)
                     .alpha(if (canOpen) 1f else 0.5f)
                     .clip(shape)
-                    .clickable(enabled = canOpen) { expanded = true },
+                    .semantics {
+                        stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    }
+                    .clickable(enabled = canOpen, role = Role.DropdownList) { expanded = true },
             ) {
                 Row(
                     modifier = Modifier
@@ -104,7 +110,7 @@ fun <T> TogiDropdown(
                     }
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = label,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -113,6 +119,7 @@ fun <T> TogiDropdown(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
+                modifier = Modifier.heightIn(max = 320.dp),
             ) {
                 options.forEach { opt ->
                     val isSelected = opt.value == selectedValue

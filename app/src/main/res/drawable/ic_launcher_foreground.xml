@@ -3,13 +3,26 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Open enso arc framing honed whetstone & diagonal blade gleam -->
     <path
-        android:fillColor="#F4F5F3"
-        android:pathData="M34,68h40v6H34z" />
+        android:fillColor="#00000000"
+        android:pathData="M73.5,35.5A27,27 0,1 0,77 64.5"
+        android:strokeColor="#8AD8D0"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <!-- Whetstone base block -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M38,62l22,-25 6,5 -22,25z" />
+        android:fillColor="#2E7B75"
+        android:pathData="M34,66.5h40c1.4,0 2.5,1.1 2.5,2.5v2.5c0,1.4 -1.1,2.5 -2.5,2.5H34c-1.4,0 -2.5,-1.1 -2.5,-2.5V69c0,-1.4 1.1,-2.5 2.5,-2.5z" />
+    <!-- Honed diagonal blade edge -->
     <path
-        android:fillColor="#B8E3DF"
-        android:pathData="M62,35l5,-5 9,9 -5,5z" />
+        android:fillColor="#F6F8F6"
+        android:pathData="M36,63L65.5,33.5c1.2,-1.2 3.1,-1.2 4.3,0l2.2,2.2c1.2,1.2 1.2,3.1 0,4.3L48.5,63H36z" />
+    <path
+        android:fillColor="#9CE2DC"
+        android:pathData="M43.5,63L68.5,38l1.6,1.6L46.7,63H43.5z" />
+    <!-- Subtle vermilion hanko seal dot -->
+    <path
+        android:fillColor="#D14B3A"
+        android:pathData="M67.5,58.5m-4,0a4,4 0,1 0,8 0a4,4 0,1 0,-8 0" />
 </vector>

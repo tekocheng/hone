@@ -1,45 +1,77 @@
 package com.dev.togi
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.core.content.ContextCompat
-import com.dev.togi.ui.TogiScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dev.togi.data.dexopt.ThemePreference
+import com.dev.togi.ui.TogiRoot
 import com.dev.togi.ui.TogiViewModel
 import com.dev.togi.ui.theme.TogiTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: TogiViewModel by viewModels()
+    private var startAfterNotifPrompt = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { _ ->
-        viewModel.startDexopt()
+    ) { granted ->
+        viewModel.refreshNotificationStatus()
+        if (startAfterNotifPrompt) {
+            startAfterNotifPrompt = false
+            viewModel.startDexopt(notificationsDeniedNotice = !granted)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val state by viewModel.state.collectAsState()
-            val darkTheme = state.darkTheme ?: isSystemInDarkTheme()
+            val state by viewModel.state.collectAsStateWithLifecycle()
+            val darkTheme = when (state.themePref) {
+                ThemePreference.LIGHT -> false
+                ThemePreference.DARK -> true
+                ThemePreference.SYSTEM -> isSystemInDarkTheme()
+            }
+            LaunchedEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                )
+            }
             TogiTheme(darkTheme = darkTheme) {
-                TogiScreen(
+                TogiRoot(
                     state = state,
-                    onToggleTheme = { viewModel.toggleTheme(it) },
+                    onSetTheme = { viewModel.setThemePreference(it) },
+                    onCycleTheme = { viewModel.cycleTheme(it) },
+                    onSetWizardStep = { viewModel.setWizardStep(it) },
+                    onOpenWizard = { viewModel.openSetupWizard() },
+                    onCompleteWizard = { viewModel.completeSetupWizard() },
+                    onRequestNotifications = { requestNotifPermission(startAfter = false) },
                     onRefreshAccess = { viewModel.refreshAccess(forceRootProbe = true) },
                     onRequestShizuku = { viewModel.requestShizukuPermission() },
                     onSelectMode = { viewModel.selectMode(it) },
                     onSelectTarget = { viewModel.selectTarget(it) },
+                    onOpenPackagePicker = { viewModel.setShowPackagePicker(true) },
+                    onDismissPackagePicker = { viewModel.setShowPackagePicker(false) },
                     onQueryChange = { viewModel.updatePackageQuery(it) },
                     onSelectPackage = { viewModel.selectPackage(it) },
                     onReloadPackages = { viewModel.loadUserPackages() },
@@ -49,19 +81,34 @@ class MainActivity : ComponentActivity() {
                     onRequestClearDalvik = { viewModel.setShowDalvikConfirm(true) },
                     onDismissClearDalvik = { viewModel.setShowDalvikConfirm(false) },
                     onConfirmClearDalvik = { viewModel.wipeDalvikCacheConfirmed() },
+                    onDismissNotice = { viewModel.dismissNotice() },
                     onClearLog = { viewModel.clearLog() },
                 )
             }
         }
     }
 
-    private fun startDexoptWithNotificationCheck() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshNotificationStatus()
+    }
+
+    private fun requestNotifPermission(startAfter: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            if (startAfter) viewModel.startDexopt()
             return
         }
-        viewModel.startDexopt()
+        viewModel.markAskedNotificationPermission()
+        startAfterNotifPrompt = startAfter
+        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun startDexoptWithNotificationCheck() {
+        val granted = TogiViewModel.isNotificationPermissionGranted(this)
+        if (!granted && !viewModel.hasAskedNotificationPermission()) {
+            requestNotifPermission(startAfter = true)
+            return
+        }
+        viewModel.startDexopt(notificationsDeniedNotice = !granted)
     }
 }

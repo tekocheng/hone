@@ -2,6 +2,12 @@ package com.dev.togi.data.dexopt
 
 import androidx.compose.runtime.Immutable
 
+enum class ThemePreference(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
 enum class DexoptMode(
     val cliValue: String,
     val label: String,
@@ -35,10 +41,10 @@ data class DexoptRuntimeState(
     val isRunning: Boolean = false,
     val activeLabel: String = "",
     val done: Int = 0,
+    val okCount: Int = 0,
     val total: Int = 0,
     val currentPkg: String = "",
     val lines: List<String> = emptyList(),
     val statusBanner: String? = null,
     val isBannerError: Boolean = false,
-    val bannerSeq: Long = 0L,
 )

@@ -1,7 +1,11 @@
 package com.dev.togi.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dev.togi.data.dexopt.DalvikCacheStats
@@ -9,12 +13,14 @@ import com.dev.togi.data.dexopt.DexoptEngine
 import com.dev.togi.data.dexopt.DexoptMode
 import com.dev.togi.data.dexopt.DexoptRuntimeState
 import com.dev.togi.data.dexopt.DexoptTarget
+import com.dev.togi.data.dexopt.ThemePreference
 import com.dev.togi.data.shell.PrivilegeMode
 import com.dev.togi.data.shell.ShellRunner
 import com.dev.togi.data.shell.ShizukuBridge
 import com.dev.togi.data.shell.ShizukuStatus
 import com.dev.togi.service.DexoptForegroundService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,10 +29,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class TogiUiState(
+    val setupCompleted: Boolean = false,
+    val wizardStep: Int = 0,
     val privilege: PrivilegeMode = PrivilegeMode.NONE,
     val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
     val checkingAccess: Boolean = true,
-    val darkTheme: Boolean? = null,
+    val notificationsAllowed: Boolean = true,
+    val themePref: ThemePreference = ThemePreference.SYSTEM,
     val mode: DexoptMode = DexoptMode.SPEED_PROFILE,
     val target: DexoptTarget = DexoptTarget.USER_APPS,
     val selectedPackage: String = "",
@@ -34,23 +43,36 @@ data class TogiUiState(
     val packages: List<String> = emptyList(),
     val loadingPackages: Boolean = false,
     val packagesError: String = "",
+    val showPackagePicker: Boolean = false,
     val dalvikStats: DalvikCacheStats = DalvikCacheStats(),
     val loadingDalvik: Boolean = false,
     val showDalvikConfirm: Boolean = false,
-    val localError: String = "",
+    val localNotice: String = "",
+    val localNoticeIsError: Boolean = false,
     val runtime: DexoptRuntimeState = DexoptRuntimeState(),
 )
 
 class TogiViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private var accessJob: Job? = null
+    private var accessSeq: Long = 0L
+
     private val _state = MutableStateFlow(
         TogiUiState(
-            darkTheme = if (prefs.contains(KEY_DARK_THEME)) prefs.getBoolean(KEY_DARK_THEME, true) else null,
+            setupCompleted = prefs.getBoolean(KEY_SETUP_DONE, false),
+            themePref = readThemePref(),
+            notificationsAllowed = isNotificationPermissionGranted(application),
+            mode = DexoptMode.entries.firstOrNull { it.name == prefs.getString(KEY_LAST_MODE, null) }
+                ?: DexoptMode.SPEED_PROFILE,
+            target = DexoptTarget.entries.firstOrNull { it.name == prefs.getString(KEY_LAST_TARGET, null) }
+                ?: DexoptTarget.USER_APPS,
+            selectedPackage = prefs.getString(KEY_LAST_PKG, "").orEmpty(),
         ),
     )
     val state: StateFlow<TogiUiState> = _state.asStateFlow()
 
     init {
+        DexoptForegroundService.ensureChannels(application)
         viewModelScope.launch {
             DexoptForegroundService.runtimeState.collect { rt ->
                 _state.update { it.copy(runtime = rt) }
@@ -67,19 +89,68 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    fun toggleTheme(currentlyDark: Boolean) {
-        val next = !currentlyDark
-        prefs.edit().putBoolean(KEY_DARK_THEME, next).apply()
-        _state.update { it.copy(darkTheme = next) }
+    private fun readThemePref(): ThemePreference {
+        val raw = prefs.getString(KEY_THEME, null)
+        if (raw != null) {
+            return ThemePreference.entries.firstOrNull { it.name == raw } ?: ThemePreference.SYSTEM
+        }
+        return if (prefs.contains(KEY_DARK_LEGACY)) {
+            if (prefs.getBoolean(KEY_DARK_LEGACY, false)) ThemePreference.DARK else ThemePreference.LIGHT
+        } else {
+            ThemePreference.SYSTEM
+        }
+    }
+
+    fun hasAskedNotificationPermission(): Boolean = prefs.getBoolean(KEY_ASKED_NOTIF, false)
+
+    fun markAskedNotificationPermission() {
+        prefs.edit().putBoolean(KEY_ASKED_NOTIF, true).apply()
+    }
+
+    fun refreshNotificationStatus() {
+        _state.update { it.copy(notificationsAllowed = isNotificationPermissionGranted(getApplication())) }
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        prefs.edit().putString(KEY_THEME, pref.name).remove(KEY_DARK_LEGACY).apply()
+        _state.update { it.copy(themePref = pref) }
+    }
+
+    fun cycleTheme(currentlyDark: Boolean) {
+        setThemePreference(if (currentlyDark) ThemePreference.LIGHT else ThemePreference.DARK)
+    }
+
+    fun setWizardStep(step: Int) {
+        _state.update { it.copy(wizardStep = step.coerceIn(0, 2)) }
+    }
+
+    fun openSetupWizard() {
+        _state.update { it.copy(setupCompleted = false, wizardStep = 0) }
+    }
+
+    fun completeSetupWizard() {
+        prefs.edit().putBoolean(KEY_SETUP_DONE, true).apply()
+        _state.update { it.copy(setupCompleted = true, wizardStep = 0) }
+        refreshAccess(forceRootProbe = false)
     }
 
     fun refreshAccess(forceRootProbe: Boolean = true) {
-        viewModelScope.launch {
-            _state.update { it.copy(checkingAccess = true, localError = "") }
+        val seq = ++accessSeq
+        accessJob?.cancel()
+        accessJob = viewModelScope.launch {
+            _state.update { it.copy(checkingAccess = true, localNotice = "") }
             val (priv, shz) = withContext(Dispatchers.IO) {
                 ShellRunner.detectPrivilegeMode(forceRootProbe = forceRootProbe) to ShizukuBridge.status.value
             }
-            _state.update { it.copy(privilege = priv, shizukuStatus = shz, checkingAccess = false) }
+            if (seq != accessSeq) return@launch
+            _state.update {
+                it.copy(
+                    privilege = priv,
+                    shizukuStatus = shz,
+                    checkingAccess = false,
+                    notificationsAllowed = isNotificationPermissionGranted(getApplication()),
+                )
+            }
             if (priv.hasRoot) refreshDalvikStats()
             if (priv.hasShell && _state.value.target == DexoptTarget.SINGLE_APP && _state.value.packages.isEmpty()) {
                 loadUserPackages()
@@ -90,17 +161,28 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     fun requestShizukuPermission() {
         val requested = ShizukuBridge.requestPermission()
         if (!requested) {
-            _state.update { it.copy(localError = "Open Shizuku and start the service first.") }
+            _state.update { it.copy(localNotice = "Open Shizuku and start the service first.", localNoticeIsError = true) }
+        } else {
+            refreshAccess(forceRootProbe = false)
         }
     }
 
     fun selectMode(mode: DexoptMode) {
-        _state.update { it.copy(mode = mode, localError = "") }
+        prefs.edit().putString(KEY_LAST_MODE, mode.name).apply()
+        _state.update { it.copy(mode = mode, localNotice = "") }
     }
 
     fun selectTarget(target: DexoptTarget) {
-        _state.update { it.copy(target = target, localError = "") }
+        prefs.edit().putString(KEY_LAST_TARGET, target.name).apply()
+        _state.update { it.copy(target = target, localNotice = "") }
         if (target == DexoptTarget.SINGLE_APP && _state.value.privilege.hasShell && _state.value.packages.isEmpty()) {
+            loadUserPackages()
+        }
+    }
+
+    fun setShowPackagePicker(show: Boolean) {
+        _state.update { it.copy(showPackagePicker = show) }
+        if (show && _state.value.privilege.hasShell && _state.value.packages.isEmpty()) {
             loadUserPackages()
         }
     }
@@ -110,22 +192,32 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectPackage(pkg: String) {
-        _state.update { it.copy(selectedPackage = pkg, localError = "") }
+        prefs.edit().putString(KEY_LAST_PKG, pkg).apply()
+        _state.update { it.copy(selectedPackage = pkg, showPackagePicker = false, localNotice = "") }
     }
 
     fun loadUserPackages() {
         if (!_state.value.privilege.hasShell || _state.value.loadingPackages) return
         viewModelScope.launch {
             _state.update { it.copy(loadingPackages = true, packagesError = "") }
-            val pkgs = DexoptEngine.listInstalledUserPackages()
-            _state.update { st ->
-                val kept = st.selectedPackage.takeIf { it in pkgs } ?: pkgs.firstOrNull().orEmpty()
-                st.copy(
-                    packages = pkgs,
-                    selectedPackage = kept,
-                    loadingPackages = false,
-                    packagesError = if (pkgs.isEmpty()) "No user packages returned by package manager." else "",
-                )
+            val result = DexoptEngine.listInstalledUserPackagesChecked()
+            result.onSuccess { pkgs ->
+                _state.update { st ->
+                    val kept = st.selectedPackage.takeIf { it in pkgs } ?: pkgs.firstOrNull().orEmpty()
+                    st.copy(
+                        packages = pkgs,
+                        selectedPackage = kept,
+                        loadingPackages = false,
+                        packagesError = if (pkgs.isEmpty()) "No user packages found." else "",
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        loadingPackages = false,
+                        packagesError = err.message ?: "Failed to read packages.",
+                    )
+                }
             }
         }
     }
@@ -139,18 +231,31 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startDexopt() {
+    fun dismissNotice() {
+        _state.update { it.copy(localNotice = "") }
+    }
+
+    fun startDexopt(notificationsDeniedNotice: Boolean = false) {
         val cur = _state.value
         if (cur.runtime.isRunning) return
+        if (cur.checkingAccess) {
+            _state.update { it.copy(localNotice = "Still checking shell access. Try again in a moment.", localNoticeIsError = false) }
+            return
+        }
         if (!cur.privilege.hasShell) {
-            _state.update { it.copy(localError = "Root or Shizuku is required to run ART Dexopt.") }
+            _state.update { it.copy(localNotice = "Root or Shizuku is required to run ART Dexopt.", localNoticeIsError = true) }
             return
         }
-        if (cur.mode != DexoptMode.BG_JOB && cur.target == DexoptTarget.SINGLE_APP && cur.selectedPackage.isBlank()) {
-            _state.update { it.copy(localError = "Select a target app first.") }
+        if (cur.mode != DexoptMode.BG_JOB && cur.target == DexoptTarget.SINGLE_APP && !DexoptEngine.isValidPackageName(cur.selectedPackage)) {
+            _state.update { it.copy(localNotice = "Select a valid target app first.", localNoticeIsError = true) }
             return
         }
-        _state.update { it.copy(localError = "") }
+        _state.update {
+            it.copy(
+                localNotice = if (notificationsDeniedNotice) "Notifications are blocked; progress stays visible here inside Togi." else "",
+                localNoticeIsError = false,
+            )
+        }
         val started = DexoptForegroundService.startDexopt(
             context = getApplication(),
             mode = cur.mode,
@@ -159,7 +264,10 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (started.isFailure) {
             _state.update {
-                it.copy(localError = "Failed to start Dexopt service: ${started.exceptionOrNull()?.message ?: "unknown error"}")
+                it.copy(
+                    localNotice = "Failed to start Dexopt service: ${started.exceptionOrNull()?.message ?: "unknown error"}",
+                    localNoticeIsError = true,
+                )
             }
         }
     }
@@ -173,25 +281,35 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun wipeDalvikCacheConfirmed() {
-        _state.update { it.copy(showDalvikConfirm = false, localError = "") }
+        _state.update { it.copy(showDalvikConfirm = false, localNotice = "") }
         if (!_state.value.privilege.hasRoot) {
-            _state.update { it.copy(localError = "Root access is required to clear /data/dalvik-cache.") }
+            _state.update { it.copy(localNotice = "Root access is required to clear /data/dalvik-cache.", localNoticeIsError = true) }
             return
         }
         if (!DexoptForegroundService.beginMaintenance("Clear Dalvik Cache")) return
         viewModelScope.launch {
             var rc = 1
             try {
-                rc = DexoptEngine.wipeDalvikCache(DexoptForegroundService.activeProcessRef()) { line ->
+                rc = DexoptEngine.wipeDalvikCache(
+                    activeProcessRef = DexoptForegroundService.activeProcessRef(),
+                    isCancelled = DexoptForegroundService::isCancelled,
+                ) { line ->
                     DexoptForegroundService.appendLine(line)
                 }
             } finally {
-                val msg = if (rc == 0) {
-                    "Dalvik cache cleared. Reboot to rebuild cleanly."
-                } else {
-                    "Dalvik cache wipe exited with code $rc."
+                val cancelled = DexoptForegroundService.isCancelled() || rc == 130
+                val title = when {
+                    cancelled -> "Dalvik wipe cancelled"
+                    rc == 0 -> "Dalvik cache cleared"
+                    else -> "Dalvik wipe finished with warning"
                 }
-                DexoptForegroundService.finishMaintenance(msg, isError = rc != 0)
+                val body = when {
+                    cancelled -> "Cancelled by user."
+                    rc == 0 -> "Reboot to rebuild ART artifacts cleanly."
+                    else -> "Exited with code $rc."
+                }
+                DexoptForegroundService.finishMaintenance("$title: $body", isError = !cancelled && rc != 0)
+                DexoptForegroundService.postCompletionNotification(getApplication(), title, body)
                 refreshDalvikStats()
             }
         }
@@ -199,11 +317,25 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearLog() {
         DexoptForegroundService.clearLog()
-        _state.update { it.copy(localError = "") }
+        _state.update { it.copy(localNotice = "") }
     }
 
-    private companion object {
-        const val PREFS_NAME = "togi_prefs"
-        const val KEY_DARK_THEME = "dark_theme"
+    companion object {
+        private const val PREFS_NAME = "togi_prefs"
+        private const val KEY_SETUP_DONE = "setup_completed"
+        private const val KEY_THEME = "theme_pref"
+        private const val KEY_DARK_LEGACY = "dark_theme"
+        private const val KEY_ASKED_NOTIF = "asked_notifications"
+        private const val KEY_LAST_MODE = "last_mode"
+        private const val KEY_LAST_TARGET = "last_target"
+        private const val KEY_LAST_PKG = "last_pkg"
+
+        fun isNotificationPermissionGranted(context: Context): Boolean =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
     }
 }

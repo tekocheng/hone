@@ -38,33 +38,67 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 object DexoptNotificationFormatter {
-    const val MIN_UPDATE_INTERVAL_MS = 400L
+    const val MIN_UPDATE_INTERVAL_MS = 300L
 
     fun progressPercent(done: Int, total: Int): Int? {
         if (total <= 0) return null
         return ((done.coerceAtLeast(0) * 100L) / total.toLong()).toInt().coerceIn(0, 100)
     }
 
-    fun formatProgress(modeLabel: String, done: Int, total: Int, currentPkg: String): Pair<String, String> {
+    fun formatProgress(
+        modeLabel: String,
+        done: Int,
+        total: Int,
+        currentPkg: String,
+    ): Pair<String, String> {
         val pct = progressPercent(done, total)
         val cleanMode = modeLabel.ifBlank { "Dexopt" }
-        val title = if (pct != null) "Togi Dexopt ($cleanMode) $pct%" else "Togi Dexopt ($cleanMode)"
+        val title = if (pct != null) "Togi · $cleanMode ($pct%)" else "Togi · $cleanMode"
         val cleanPkg = currentPkg.trim()
         val body = when {
-            total > 0 && cleanPkg.isNotBlank() -> "$done / $total: $cleanPkg"
+            total > 0 && cleanPkg.isNotBlank() -> "$done / $total · $cleanPkg"
             total > 0 -> "$done / $total packages"
             cleanPkg.isNotBlank() -> cleanPkg
-            else -> "Compiling Android apps..."
+            else -> "Compiling Android packages..."
         }
         return title to body
     }
 
-    fun formatCompletion(modeLabel: String, done: Int, total: Int, exitCode: Int, cancelled: Boolean): Pair<String, String> {
-        val cleanMode = modeLabel.ifBlank { "Dexopt" }
+    fun formatCompletion(
+        mode: DexoptMode,
+        okCount: Int,
+        total: Int,
+        exitCode: Int,
+        cancelled: Boolean,
+        elapsedLabel: String = "",
+    ): Triple<String, String, Boolean> {
+        val suffix = if (elapsedLabel.isNotBlank()) " ($elapsedLabel)" else ""
         return when {
-            cancelled -> "Dexopt Cancelled" to if (total > 0) "Stopped at $done / $total packages ($cleanMode)." else "Cancelled ($cleanMode)."
-            exitCode == 0 -> "Dexopt Completed" to if (total > 0) "Optimized $done / $total packages ($cleanMode)." else "Completed $cleanMode."
-            else -> "Dexopt Finished with Warning" to if (total > 0) "Stopped at $done / $total packages (exit $exitCode)." else "Exited with code $exitCode ($cleanMode)."
+            cancelled -> Triple(
+                "Dexopt cancelled",
+                if (total > 0) "Stopped after $okCount / $total succeeded$suffix." else "Cancelled by user$suffix.",
+                false,
+            )
+            mode == DexoptMode.BG_JOB -> if (exitCode == 0) {
+                Triple("Android BG Job completed", "Finished background dexopt job$suffix.", false)
+            } else {
+                Triple("Android BG Job failed", "Exited with code $exitCode$suffix.", true)
+            }
+            exitCode == 0 && total > 0 && okCount < total -> Triple(
+                "Dexopt finished with warnings",
+                "Compiled $okCount / $total packages (${mode.label})$suffix.",
+                true,
+            )
+            exitCode == 0 -> Triple(
+                "Dexopt completed",
+                if (total > 0) "Compiled $okCount / $total packages (${mode.label})$suffix." else "Completed ${mode.label}$suffix.",
+                false,
+            )
+            else -> Triple(
+                "Dexopt failed",
+                if (total > 0) "Compiled $okCount / $total packages (exit $exitCode)$suffix." else "Exited with code $exitCode$suffix.",
+                true,
+            )
         }
     }
 
@@ -85,23 +119,31 @@ class DexoptForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
     private var activeJobSeq: Long = 0L
-    @Volatile private var latestStartId: Int = 0
+    private var latestStartId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel(this)
+        ensureChannels(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        latestStartId = startId
-        ensureChannel(this)
+        ensureChannels(this)
         return when (intent?.action) {
             ACTION_CANCEL -> {
-                cancelActiveProcess()
-                val idle = synchronized(taskLock) { activeJob?.isActive != true }
-                if (idle) stopSelf(startId)
+                cancelActiveProcessAsync()
+                val stopId = synchronized(taskLock) {
+                    if (activeJob?.isActive != true) {
+                        latestStartId = startId
+                        startId
+                    } else {
+                        -1
+                    }
+                }
+                if (stopId >= 0) {
+                    if (stopSelfResult(stopId)) stopForegroundCompat()
+                }
                 START_NOT_STICKY
             }
             ACTION_START -> {
@@ -115,16 +157,18 @@ class DexoptForegroundService : Service() {
                     if (activeJob?.isActive == true || _runtimeState.value.isRunning) {
                         -1L
                     } else {
+                        latestStartId = startId
                         cancelledFlag.set(false)
+                        serviceJobActive.set(true)
                         _runtimeState.update {
                             DexoptRuntimeState(
                                 isRunning = true,
                                 activeLabel = mode.label,
                                 done = 0,
+                                okCount = 0,
                                 total = 0,
                                 currentPkg = "Preparing...",
                                 lines = listOf("Starting ART Dexopt: mode=${mode.cliValue}, target=${target.label}"),
-                                bannerSeq = it.bannerSeq,
                             )
                         }
                         activeJobSeq += 1L
@@ -132,44 +176,44 @@ class DexoptForegroundService : Service() {
                     }
                 }
                 if (reservedSeq < 0L) {
-                    val cur = _runtimeState.value
                     val hasActiveServiceJob = synchronized(taskLock) { activeJob?.isActive == true }
-                    val promoted = promoteToForeground(
-                        buildProgressNotification(cur.activeLabel.ifBlank { mode.label }, cur.done, cur.total, cur.currentPkg),
-                        startId,
-                    )
                     if (!hasActiveServiceJob) {
-                        if (promoted) stopForegroundCompat()
                         stopSelf(startId)
                     }
                     return START_NOT_STICKY
                 }
-                val initial = buildProgressNotification(mode.label, 0, 0, "Preparing...")
+                val startWallMs = System.currentTimeMillis()
+                val initial = buildProgressNotification(mode.label, 0, 0, "Preparing...", startWallMs)
                 if (!promoteToForeground(initial, startId)) {
-                    synchronized(taskLock) { if (activeJobSeq == reservedSeq) activeJob = null }
+                    synchronized(taskLock) {
+                        if (activeJobSeq == reservedSeq) {
+                            activeJob = null
+                            serviceJobActive.set(false)
+                        }
+                    }
                     _runtimeState.update {
                         it.copy(
                             isRunning = false,
                             currentPkg = "",
-                            statusBanner = "Could not start foreground service.",
+                            statusBanner = "Could not start foreground notification service.",
                             isBannerError = true,
-                            bannerSeq = it.bannerSeq + 1L,
                         )
                     }
                     return START_NOT_STICKY
                 }
-                launchDexoptJob(reservedSeq, mode, target, pkgName)
+                launchDexoptJob(reservedSeq, mode, target, pkgName, startWallMs)
                 START_NOT_STICKY
             }
             else -> {
-                stopSelf()
+                stopSelf(startId)
                 START_NOT_STICKY
             }
         }
     }
 
     override fun onDestroy() {
-        cancelActiveProcess()
+        cancelActiveProcessAsync()
+        serviceJobActive.set(false)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -201,24 +245,48 @@ class DexoptForegroundService : Service() {
                 stopSelf(startId)
                 false
             } else {
-                throw e
+                stopSelf(startId)
+                false
             }
+        } catch (_: Throwable) {
+            stopSelf(startId)
+            false
         }
     }
 
-    private fun launchDexoptJob(seq: Long, mode: DexoptMode, target: DexoptTarget, packageName: String) {
+    private fun launchDexoptJob(
+        seq: Long,
+        mode: DexoptMode,
+        target: DexoptTarget,
+        packageName: String,
+        startWallMs: Long,
+    ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val lastNotifMs = AtomicLong(0L)
+        val startElapsedMs = SystemClock.elapsedRealtime()
         synchronized(taskLock) {
             activeJob = serviceScope.launch {
                 var lastDone = 0
                 var lastTotal = 0
+                var summaryOk: Int? = null
+                var summaryTotal: Int? = null
                 try {
                     val rc = if (cancelledFlag.get()) {
                         130
                     } else {
-                        DexoptEngine.runDexoptCancellable(mode, target, packageName, activeProcessRef) { line ->
-                            if (line.startsWith("DEXOPT_PROGRESS|")) {
+                        DexoptEngine.runDexoptCancellable(
+                            mode = mode,
+                            target = target,
+                            packageName = packageName,
+                            activeProcessRef = activeProcessRef,
+                            isCancelled = cancelledFlag::get,
+                        ) { line ->
+                            val summary = DexoptEngine.parseSummaryLine(line)
+                            if (summary != null) {
+                                summaryOk = summary.first
+                                summaryTotal = summary.second
+                                _runtimeState.update { it.copy(okCount = summary.first, total = summary.second) }
+                            } else if (line.startsWith("DEXOPT_PROGRESS|")) {
                                 val parts = line.split('|')
                                 val done = parts.getOrNull(1)?.toIntOrNull() ?: 0
                                 val total = parts.getOrNull(2)?.toIntOrNull() ?: 0
@@ -229,35 +297,43 @@ class DexoptForegroundService : Service() {
                                 val now = SystemClock.elapsedRealtime()
                                 if (DexoptNotificationFormatter.shouldEmitThrottledUpdate(lastNotifMs.get(), now, done, total)) {
                                     lastNotifMs.set(now)
-                                    runCatching { nm?.notify(PROGRESS_NOTIF_ID, buildProgressNotification(mode.label, done, total, pkg)) }
+                                    runCatching {
+                                        nm?.notify(
+                                            PROGRESS_NOTIF_ID,
+                                            buildProgressNotification(mode.label, done, total, pkg, startWallMs),
+                                        )
+                                    }
                                 }
                             } else {
                                 _runtimeState.update { it.copy(lines = (it.lines + line).takeLast(200)) }
                             }
                         }
                     }
-                    val wasCancelled = cancelledFlag.getAndSet(false)
-                    val footer = when {
-                        wasCancelled -> "! Optimization cancelled by user."
-                        rc == 0 -> "ART Dexopt finished cleanly (exit 0)."
-                        else -> "! ART Dexopt exited with code $rc."
-                    }
-                    val banner = when {
-                        wasCancelled -> "Dexopt cancelled."
-                        rc == 0 -> "ART Dexopt (${mode.label}) completed."
-                        else -> "Dexopt exited with code $rc."
-                    }
+                    val wasCancelled = cancelledFlag.getAndSet(false) || rc == 130
+                    val okCount = summaryOk ?: if (rc == 0 && !wasCancelled) lastDone else 0
+                    val totalCount = summaryTotal ?: lastTotal
+                    val elapsedLabel = DexoptEngine.formatDuration(SystemClock.elapsedRealtime() - startElapsedMs)
+                    val (title, body, isWarn) = DexoptNotificationFormatter.formatCompletion(
+                        mode = mode,
+                        okCount = okCount,
+                        total = totalCount,
+                        exitCode = rc,
+                        cancelled = wasCancelled,
+                        elapsedLabel = elapsedLabel,
+                    )
+                    val footer = if (isWarn) "! $body" else body
                     _runtimeState.update {
                         it.copy(
                             isRunning = false,
+                            okCount = okCount,
+                            total = totalCount,
                             currentPkg = "",
                             lines = (it.lines + footer).takeLast(200),
-                            statusBanner = banner,
-                            isBannerError = !wasCancelled && rc != 0,
-                            bannerSeq = it.bannerSeq + 1L,
+                            statusBanner = "$title: $body",
+                            isBannerError = isWarn,
                         )
                     }
-                    postCompletionNotification(mode.label, lastDone, lastTotal, rc, wasCancelled)
+                    postCompletionNotification(this@DexoptForegroundService, title, body)
                 } finally {
                     _runtimeState.update {
                         if (it.isRunning) {
@@ -266,37 +342,35 @@ class DexoptForegroundService : Service() {
                                 currentPkg = "",
                                 statusBanner = it.statusBanner ?: "Optimization interrupted.",
                                 isBannerError = true,
-                                bannerSeq = it.bannerSeq + 1L,
                             )
                         } else {
                             it
                         }
                     }
-                    val stillCurrent = synchronized(taskLock) {
+                    val stopId = synchronized(taskLock) {
                         if (activeJobSeq == seq) {
                             activeJob = null
-                            true
+                            serviceJobActive.set(false)
+                            latestStartId
                         } else {
-                            false
+                            -1
                         }
                     }
-                    if (stillCurrent) {
-                        stopForegroundCompat()
-                        stopSelf(latestStartId)
+                    if (stopId >= 0) {
+                        if (stopSelfResult(stopId)) stopForegroundCompat()
                     }
                 }
             }
         }
     }
 
-    private fun buildOpenIntent(): PendingIntent {
-        val open = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(this, 1001, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
-
-    private fun buildProgressNotification(modeLabel: String, done: Int, total: Int, currentPkg: String): Notification {
+    private fun buildProgressNotification(
+        modeLabel: String,
+        done: Int,
+        total: Int,
+        currentPkg: String,
+        startWallMs: Long,
+    ): Notification {
         val (title, body) = DexoptNotificationFormatter.formatProgress(modeLabel, done, total, currentPkg)
         val cancelPi = PendingIntent.getService(
             this,
@@ -304,45 +378,29 @@ class DexoptForegroundService : Service() {
             Intent(this, DexoptForegroundService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(R.drawable.ic_notification)
+            .setSubText("ART Dexopt")
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setProgress(total.coerceAtLeast(0), done.coerceAtLeast(0), total <= 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
+            .setShowWhen(true)
+            .setWhen(startWallMs)
+            .setUsesChronometer(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setContentIntent(buildOpenIntent())
-            .addAction(0, "Cancel", cancelPi)
+            .setContentIntent(buildOpenIntent(this))
+            .addAction(0, "Stop", cancelPi)
             .build()
-    }
-
-    private fun postCompletionNotification(modeLabel: String, done: Int, total: Int, exitCode: Int, cancelled: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                return
-            }
-        }
-        val (title, body) = DexoptNotificationFormatter.formatCompletion(modeLabel, done, total, exitCode, cancelled)
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setAutoCancel(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(buildOpenIntent())
-            .build()
-        runCatching { nm.notify(RESULT_NOTIF_ID, notif) }
     }
 
     companion object {
-        const val CHANNEL_ID = "togi_dexopt"
+        const val CHANNEL_PROGRESS = "togi_dexopt_progress"
+        const val CHANNEL_RESULT = "togi_dexopt_result"
         private const val PROGRESS_NOTIF_ID = 2101
         private const val RESULT_NOTIF_ID = 2102
         const val ACTION_START = "com.dev.togi.action.DEXOPT_START"
@@ -357,17 +415,54 @@ class DexoptForegroundService : Service() {
         private val taskLock = Any()
         private val activeProcessRef = AtomicReference<Process?>(null)
         private val cancelledFlag = AtomicBoolean(false)
+        private val serviceJobActive = AtomicBoolean(false)
 
-        fun ensureChannel(context: Context) {
+        fun isCancelled(): Boolean = cancelledFlag.get()
+
+        fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            if (nm.getNotificationChannel(CHANNEL_PROGRESS) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "ART Dexopt Progress", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "Shows progress while Togi compiles Android packages."
+                    NotificationChannel(CHANNEL_PROGRESS, "Dexopt Progress", NotificationManager.IMPORTANCE_LOW).apply {
+                        description = "Ongoing status bar progress while Togi compiles apps."
                         setShowBadge(false)
                     },
                 )
             }
+            if (nm.getNotificationChannel(CHANNEL_RESULT) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL_RESULT, "Dexopt Results", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Completion and warning alerts after ART Dexopt or Dalvik wipe finishes."
+                    },
+                )
+            }
+        }
+
+        private fun buildOpenIntent(context: Context): PendingIntent {
+            val open = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            return PendingIntent.getActivity(context, 1001, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        fun postCompletionNotification(context: Context, title: String, body: String) {
+            ensureChannels(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    return
+                }
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notif = NotificationCompat.Builder(context, CHANNEL_RESULT)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentIntent(buildOpenIntent(context))
+                .build()
+            runCatching { nm.notify(RESULT_NOTIF_ID, notif) }
         }
 
         fun startDexopt(context: Context, mode: DexoptMode, target: DexoptTarget, packageName: String): Result<Unit> {
@@ -382,19 +477,26 @@ class DexoptForegroundService : Service() {
 
         fun activeProcessRef(): AtomicReference<Process?> = activeProcessRef
 
-        fun cancelActiveProcess() {
+        fun cancelActiveProcessAsync() {
             cancelledFlag.set(true)
-            ShellRunner.cancelActiveShell(activeProcessRef)
+            Thread {
+                runCatching { ShellRunner.cancelActiveShell(activeProcessRef) }
+            }.apply {
+                isDaemon = true
+                start()
+            }
         }
 
         fun cancelDexopt(context: Context) {
-            cancelActiveProcess()
-            runCatching { context.startService(Intent(context, DexoptForegroundService::class.java).setAction(ACTION_CANCEL)) }
+            cancelActiveProcessAsync()
+            if (serviceJobActive.get()) {
+                runCatching { context.startService(Intent(context, DexoptForegroundService::class.java).setAction(ACTION_CANCEL)) }
+            }
         }
 
         fun clearLog() {
             if (_runtimeState.value.isRunning) return
-            _runtimeState.update { it.copy(done = 0, total = 0, currentPkg = "", lines = emptyList(), statusBanner = null) }
+            _runtimeState.update { it.copy(done = 0, okCount = 0, total = 0, currentPkg = "", lines = emptyList(), statusBanner = null) }
         }
 
         fun beginMaintenance(label: String): Boolean = synchronized(taskLock) {
@@ -405,6 +507,7 @@ class DexoptForegroundService : Service() {
                     isRunning = true,
                     activeLabel = label,
                     done = 0,
+                    okCount = 0,
                     total = 0,
                     currentPkg = label,
                     lines = (it.lines + "--- $label ---").takeLast(200),
@@ -424,7 +527,6 @@ class DexoptForegroundService : Service() {
                     currentPkg = "",
                     statusBanner = banner,
                     isBannerError = isError,
-                    bannerSeq = it.bannerSeq + 1L,
                 )
             }
         }
