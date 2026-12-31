@@ -14,6 +14,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dev.togi.data.dexopt.AppCacheConfirmMode
 import com.dev.togi.data.dexopt.ThemePreference
 import com.dev.togi.ui.TogiRoot
 import com.dev.togi.ui.TogiViewModel
@@ -84,8 +85,29 @@ class MainActivity : ComponentActivity() {
                     onConfirmWipeCaches = { d, r, p -> viewModel.wipeSystemCachesConfirmed(d, r, p) },
                     onDismissRebootDialog = { viewModel.dismissPostWipeRebootDialog() },
                     onConfirmReboot = { viewModel.rebootSystemNow() },
+                    onRefreshAppCaches = { viewModel.refreshAppCaches() },
+                    onOpenAppCacheDialog = { viewModel.setShowAppCacheDialog(true) },
+                    onDismissAppCacheDialog = { viewModel.setShowAppCacheDialog(false) },
+                    onAppCacheQueryChange = { viewModel.updateAppCacheQuery(it) },
+                    onSetIncludeCodeCache = { viewModel.setIncludeCodeCache(it) },
+                    onToggleCacheSelection = { viewModel.toggleCacheSelection(it) },
+                    onClearCacheSelection = { viewModel.clearCacheSelection() },
+                    onToggleExcludeCachePkg = { viewModel.toggleExcludeCachePackage(it) },
+                    onRequestCleanAllAppCaches = { viewModel.requestCleanAppCaches(AppCacheConfirmMode.ALL) },
+                    onRequestCleanSelectedAppCaches = { viewModel.requestCleanAppCaches(AppCacheConfirmMode.SELECTED) },
+                    onDismissAppCacheConfirm = { viewModel.dismissAppCacheConfirm() },
+                    onConfirmCleanAppCaches = { viewModel.confirmCleanAppCaches() },
                     onDismissNotice = { viewModel.dismissNotice() },
                     onClearLog = { viewModel.clearLog() },
+                    onOpenUpdateDialog = { viewModel.setShowUpdateDialog(true) },
+                    onDismissUpdateDialog = { viewModel.setShowUpdateDialog(false) },
+                    onSelectUpdateChannel = { viewModel.selectUpdateChannel(it) },
+                    onSetAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+                    onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                    onDownloadUpdate = { viewModel.downloadAvailableUpdate() },
+                    onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                    onGrantInstallPermission = { viewModel.openInstallPermissionSettings() },
+                    onInstallVerifiedUpdate = { viewModel.installVerifiedUpdate() },
                 )
             }
         }
@@ -94,6 +116,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshNotificationStatus()
+        viewModel.refreshInstallPermission()
     }
 
     private fun requestNotifPermission(startAfter: Boolean) {

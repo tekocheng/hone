@@ -1,10 +1,13 @@
 # Togi (`com.dev.togi`)
 
-Minimal offline Android utility for ART Dexopt/Dexoat compilation and system cache cleanup.
+Minimal Android utility for ART Dexopt/Dexoat compilation and system cache cleanup.
 
-- **Stack:** 100% Kotlin + Jetpack Compose Material 3 (no Rust, no `INTERNET` permission).
+- **Stack:** 100% Kotlin + Jetpack Compose Material 3 (no Rust, no third-party updater dependencies).
 - **Theme & icon:** Material You dynamic color on Android 12+ with fallback to a *sumi-jade* palette, System/Light/Dark mode, adaptive Japanese *enso* + whetstone icon with Android 13+ monochrome layer, and a persisted 3-step Setup Wizard (reopenable from the top bar).
 - **ART Dexopt / Dexoat:** runs `cmd package compile` (`speed-profile`, `speed`, `everything`, `verify`, `reset`) or `pm bg-dexopt-job` for user apps, all apps, or a single searchable package. Ongoing notification shows elapsed time (chronometer), percentage, and a `Stop` action, with completion/warning alerts on a separate notification channel.
+- **App Caches (Root or Shizuku):** scans app caches (> 16 KiB) sorted largest-first, supports Clean All or multi-select per app, and persists an exclude list. Contents-only cleanup keeps parent `cache`/`code_cache` dirs, UID/GID, SELinux labels, databases, `shared_prefs`, and logins intact (no reboot required). On Root, `code_cache` is optional and off by default; global `pm trim-caches` is skipped whenever apps are excluded, specific apps are selected, or Root keeps `code_cache` off.
 - **System Caches (Root only):** inspects and wipes contents inside `/data/dalvik-cache`, `/data/resource-cache`, and `/data/system/package_cache` (Dalvik selected by default; Resource and Package under Advanced Options). Root folders and Dalvik arch/profile subdirectories stay intact to preserve SELinux labels, and a **Reboot Recommended** dialog (`Reboot Now` / `Reboot Later`) opens after a clean wipe.
 - **Privileges:** Root (`su`) or Shizuku v13+. Dexopt works over ADB or Root; system cache inspection, cleanup, and reboot require Root.
-- **Build:** release APKs are R8-minified and signed via GitHub Actions secrets (`testDebugUnitTest lintDebug assembleRelease`).
+- **In-app updater:** checks GitHub Releases over HTTPS with Stable and CI channels, optional silent launch check, HTTPS host-allowlisted redirect validation, 50 MiB download cap, streaming SHA-256 verification against the release `.sha256` asset, and `FileProvider` install launch. Release/CI versions are compared strictly (local `-debug` builds do not auto-upgrade).
+- **Permissions:** `INTERNET` and `REQUEST_INSTALL_PACKAGES` are used only by the optional GitHub Releases updater; cleartext HTTP is disabled (`usesCleartextTraffic="false"`).
+- **Build & releases:** release APKs are R8-minified and signed via GitHub Actions secrets (`testDebugUnitTest lintDebug assembleRelease`). Pushes to `main` publish CI pre-releases tagged `v<base>-ci.<n>.<sha>` (where `<n>` resets after each stable `vX.Y.Z` tag); pushing a `vX.Y.Z` tag publishes the latest Stable release. After tagging `vX.Y.Z`, bump `baseVersion` in `app/build.gradle.kts` to the next patch so subsequent CI builds sort above it.

@@ -254,8 +254,8 @@ object ShizukuBridge {
         if (statusGen.get() == genBefore) {
             cachedStatusAtNs = System.nanoTime()
             cachedStatus = computed
+            if (_status.value != computed) _status.value = computed
         }
-        if (_status.value != computed) _status.value = computed
         return computed
     }
 

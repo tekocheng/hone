@@ -5,6 +5,10 @@ import com.dev.togi.data.dexopt.DexoptMode
 import com.dev.togi.data.dexopt.DexoptTarget
 import com.dev.togi.data.shell.ShellRunner
 import com.dev.togi.data.shell.ShizukuBridge
+import com.dev.togi.data.updater.AppUpdater
+import com.dev.togi.data.updater.GitHubReleaseInfo
+import com.dev.togi.data.updater.ReleaseAsset
+import com.dev.togi.data.updater.UpdateChannel
 import com.dev.togi.service.DexoptNotificationFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,5 +131,64 @@ class DexoptEngineTest {
         assertFalse(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 1, 10))
         assertTrue(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 10, 10))
         assertEquals("1m 5s", DexoptEngine.formatDuration(65_000L))
+    }
+
+    @Test
+    fun updaterParsesVersionsAndOrdersCiBelowStable() {
+        val v101 = AppUpdater.parseVersion("v1.0.1")!!
+        val ci1 = AppUpdater.parseVersion("1.0.2-ci.1.abc1234")!!
+        val ci2 = AppUpdater.parseVersion("v1.0.2-ci.2.def5678")!!
+        val v102 = AppUpdater.parseVersion("1.0.2")!!
+        assertTrue(v101 < ci1)
+        assertTrue(ci1 < ci2)
+        assertTrue(ci2 < v102)
+        assertNull(AppUpdater.parseVersion("1.0.2-debug"))
+        assertNull(AppUpdater.parseVersion("invalid"))
+    }
+
+    @Test
+    fun updaterSelectsBestReleaseAndValidatesUrlsAndSha() {
+        val sha = "B".repeat(64)
+        assertEquals("b".repeat(64), AppUpdater.parseSha256Hex("$sha  togi-release.apk\n"))
+        assertNull(AppUpdater.parseSha256Hex("not-a-sha256"))
+
+        assertTrue(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/togi/releases?per_page=15", isApi = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/other/togi/releases", isApi = true))
+        assertTrue(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://objects.githubusercontent.com/blob", isApi = false, initialHop = true))
+        assertTrue(AppUpdater.isAllowedUrl("https://objects.githubusercontent.com/blob", isApi = false, initialHop = false))
+        assertFalse(AppUpdater.isAllowedUrl("http://github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com:8443/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://user@github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://evil.example/togi.apk", isApi = false, initialHop = false))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/../../other/repo/releases/download/v1/evil.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/%2e%2e/other/repo/x.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/togi/../../other/repo/releases", isApi = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/v1%2f..%2fevil.apk", isApi = false, initialHop = true))
+
+        val single = AppUpdater.parseReleasesJson("""{"tag_name":"v1.0.2","name":"Togi 1.0.2","body":"notes","prerelease":false,"draft":false,"assets":[]}""", singleObject = true)
+        assertEquals(1, single.size)
+        assertEquals("v1.0.2", single[0].tagName)
+
+        fun rel(tag: String, prerelease: Boolean, draft: Boolean = false, withSha: Boolean = true, host: String = "github.com/tekocheng/togi/releases/download"): GitHubReleaseInfo {
+            val apkName = "togi-$tag-release.apk"
+            val assets = mutableListOf(ReleaseAsset(apkName, "https://$host/$tag/$apkName", 1024L))
+            if (withSha) assets += ReleaseAsset("$apkName.sha256", "https://$host/$tag/$apkName.sha256", 80L)
+            return GitHubReleaseInfo(tag, "Togi $tag", "notes", prerelease, draft, assets)
+        }
+
+        val onlyCi = listOf(
+            rel("v1.0.2-ci.1.abc1234", prerelease = true),
+            rel("v1.0.2-ci.2.def5678", prerelease = true),
+            rel("v1.0.3", prerelease = false, draft = true),
+            rel("v1.0.4", prerelease = false, withSha = false),
+            rel("v1.0.5", prerelease = false, host = "evil.example/dl"),
+        )
+        assertNull(AppUpdater.selectBestUpdate(onlyCi, UpdateChannel.STABLE, "1.0.1"))
+        assertEquals("v1.0.2-ci.2.def5678", AppUpdater.selectBestUpdate(onlyCi, UpdateChannel.CI, "1.0.1")?.tagName)
+
+        val withStable = onlyCi + rel("v1.0.2", prerelease = false)
+        assertEquals("v1.0.2", AppUpdater.selectBestUpdate(withStable, UpdateChannel.STABLE, "1.0.1")?.tagName)
+        assertEquals("v1.0.2", AppUpdater.selectBestUpdate(withStable, UpdateChannel.CI, "1.0.2-ci.1.abc1234")?.tagName)
     }
 }
