@@ -1,0 +1,44 @@
+package com.dev.togi.data.dexopt
+
+import androidx.compose.runtime.Immutable
+
+enum class DexoptMode(
+    val cliValue: String,
+    val label: String,
+    val summary: String,
+) {
+    SPEED_PROFILE("speed-profile", "Speed Profile", "Balanced AOT of hot paths (recommended daily)"),
+    SPEED("speed", "Speed (Full AOT)", "Full ahead-of-time compile for app launch speed"),
+    EVERYTHING("everything", "Everything", "Compile every method (largest storage usage)"),
+    VERIFY("verify", "Verify", "Minimal dex verification to reclaim storage"),
+    RESET("reset", "Reset", "Clear compiled ART artifacts back to default"),
+    BG_JOB("bg-dexopt-job", "Android BG Job", "Run Android built-in background dexopt job"),
+}
+
+enum class DexoptTarget(val label: String) {
+    USER_APPS("User Apps"),
+    ALL_APPS("All Apps"),
+    SINGLE_APP("Single App"),
+}
+
+@Immutable
+data class DalvikCacheStats(
+    val exists: Boolean = false,
+    val bytes: Long = 0L,
+    val files: Long = 0L,
+    val loaded: Boolean = false,
+    val error: String = "",
+)
+
+@Immutable
+data class DexoptRuntimeState(
+    val isRunning: Boolean = false,
+    val activeLabel: String = "",
+    val done: Int = 0,
+    val total: Int = 0,
+    val currentPkg: String = "",
+    val lines: List<String> = emptyList(),
+    val statusBanner: String? = null,
+    val isBannerError: Boolean = false,
+    val bannerSeq: Long = 0L,
+)
