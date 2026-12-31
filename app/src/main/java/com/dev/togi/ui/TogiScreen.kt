@@ -1,5 +1,6 @@
 package com.dev.togi.ui
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -64,6 +66,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -96,6 +99,7 @@ import com.dev.togi.ui.components.TogiDropdown
 fun TogiRoot(
     state: TogiUiState,
     onSetTheme: (ThemePreference) -> Unit,
+    onSetDynamicColor: (Boolean) -> Unit,
     onCycleTheme: (Boolean) -> Unit,
     onSetWizardStep: (Int) -> Unit,
     onOpenWizard: () -> Unit,
@@ -131,6 +135,7 @@ fun TogiRoot(
             TogiSetupWizard(
                 state = state,
                 onSetTheme = onSetTheme,
+                onSetDynamicColor = onSetDynamicColor,
                 onStepChange = onSetWizardStep,
                 onRefreshAccess = onRefreshAccess,
                 onRequestShizuku = onRequestShizuku,
@@ -169,6 +174,7 @@ fun TogiRoot(
 private fun TogiSetupWizard(
     state: TogiUiState,
     onSetTheme: (ThemePreference) -> Unit,
+    onSetDynamicColor: (Boolean) -> Unit,
     onStepChange: (Int) -> Unit,
     onRefreshAccess: () -> Unit,
     onRequestShizuku: () -> Unit,
@@ -296,6 +302,53 @@ private fun TogiSetupWizard(
                                             }
                                         }
                                     }
+                                }
+                                val supportsDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .toggleable(
+                                            value = supportsDynamic && state.dynamicColor,
+                                            enabled = supportsDynamic,
+                                            role = Role.Switch,
+                                            onValueChange = onSetDynamicColor,
+                                        )
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Material You (Dynamic color)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (supportsDynamic) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            },
+                                        )
+                                        Text(
+                                            text = if (supportsDynamic) {
+                                                "Use wallpaper colors on Android 12+. Turn off for Togi's sumi-jade palette."
+                                            } else {
+                                                "Requires Android 12+. Using Togi's sumi-jade palette."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (supportsDynamic) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            },
+                                        )
+                                    }
+                                    Switch(
+                                        checked = supportsDynamic && state.dynamicColor,
+                                        enabled = supportsDynamic,
+                                        onCheckedChange = null,
+                                    )
                                 }
                             }
                         }

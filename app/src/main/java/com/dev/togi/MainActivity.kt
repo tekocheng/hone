@@ -57,10 +57,11 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
-            TogiTheme(darkTheme = darkTheme) {
+            TogiTheme(darkTheme = darkTheme, dynamicColor = state.dynamicColor) {
                 TogiRoot(
                     state = state,
                     onSetTheme = { viewModel.setThemePreference(it) },
+                    onSetDynamicColor = { viewModel.setDynamicColor(it) },
                     onCycleTheme = { viewModel.cycleTheme(it) },
                     onSetWizardStep = { viewModel.setWizardStep(it) },
                     onOpenWizard = { viewModel.openSetupWizard() },

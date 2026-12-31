@@ -36,6 +36,7 @@ data class TogiUiState(
     val checkingAccess: Boolean = true,
     val notificationsAllowed: Boolean = true,
     val themePref: ThemePreference = ThemePreference.SYSTEM,
+    val dynamicColor: Boolean = true,
     val mode: DexoptMode = DexoptMode.SPEED_PROFILE,
     val target: DexoptTarget = DexoptTarget.USER_APPS,
     val selectedPackage: String = "",
@@ -61,6 +62,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         TogiUiState(
             setupCompleted = prefs.getBoolean(KEY_SETUP_DONE, false),
             themePref = readThemePref(),
+            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
             notificationsAllowed = isNotificationPermissionGranted(application),
             mode = DexoptMode.entries.firstOrNull { it.name == prefs.getString(KEY_LAST_MODE, null) }
                 ?: DexoptMode.SPEED_PROFILE,
@@ -118,6 +120,11 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cycleTheme(currentlyDark: Boolean) {
         setThemePreference(if (currentlyDark) ThemePreference.LIGHT else ThemePreference.DARK)
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+        _state.update { it.copy(dynamicColor = enabled) }
     }
 
     fun setWizardStep(step: Int) {
@@ -324,6 +331,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         private const val PREFS_NAME = "togi_prefs"
         private const val KEY_SETUP_DONE = "setup_completed"
         private const val KEY_THEME = "theme_pref"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_DARK_LEGACY = "dark_theme"
         private const val KEY_ASKED_NOTIF = "asked_notifications"
         private const val KEY_LAST_MODE = "last_mode"
