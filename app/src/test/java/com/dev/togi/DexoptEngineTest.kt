@@ -91,7 +91,8 @@ class DexoptEngineTest {
         assertEquals(0, okEnvelope.exitCode)
         assertEquals(listOf("a", "b"), okEnvelope.lines)
 
-        val fields = ShellRunner.parseProcStatTailFields("1234 (my (weird) proc) S 42 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 987654")
+        // Field 3 (state) is index 0, field 4 (ppid) is index 1, field 22 (starttime) is index 19.
+        val fields = ShellRunner.parseProcStatTailFields("1234 (my (weird) proc) S 42 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 987654")
         assertEquals("42", fields?.getOrNull(1))
         assertEquals("987654", fields?.getOrNull(19))
     }
