@@ -23,6 +23,7 @@ import com.dev.togi.data.dexopt.DexoptMode
 import com.dev.togi.data.dexopt.DexoptRuntimeState
 import com.dev.togi.data.dexopt.DexoptTarget
 import com.dev.togi.data.shell.ShellRunner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -169,6 +170,8 @@ class DexoptForegroundService : Service() {
                                 total = 0,
                                 currentPkg = "Preparing...",
                                 lines = listOf("Starting ART Dexopt: mode=${mode.cliValue}, target=${target.label}"),
+                                wipeSuccessSeq = it.wipeSuccessSeq,
+                                wipeSuccessSummary = it.wipeSuccessSummary,
                             )
                         }
                         activeJobSeq += 1L
@@ -204,6 +207,69 @@ class DexoptForegroundService : Service() {
                 launchDexoptJob(reservedSeq, mode, target, pkgName, startWallMs)
                 START_NOT_STICKY
             }
+            ACTION_WIPE_CACHES -> {
+                val dalvik = intent.getBooleanExtra(EXTRA_WIPE_DALVIK, false)
+                val resource = intent.getBooleanExtra(EXTRA_WIPE_RESOURCE, false)
+                val pkgCache = intent.getBooleanExtra(EXTRA_WIPE_PACKAGE, false)
+                val targetsLabel = listOfNotNull(
+                    if (dalvik) "Dalvik/ART" else null,
+                    if (resource) "Resource" else null,
+                    if (pkgCache) "Package" else null,
+                ).joinToString(", ")
+                if (targetsLabel.isEmpty()) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                val reservedSeq = synchronized(taskLock) {
+                    if (activeJob?.isActive == true || _runtimeState.value.isRunning) {
+                        -1L
+                    } else {
+                        latestStartId = startId
+                        cancelledFlag.set(false)
+                        serviceJobActive.set(true)
+                        _runtimeState.update {
+                            DexoptRuntimeState(
+                                isRunning = true,
+                                activeLabel = "Clean System Caches",
+                                done = 0,
+                                total = 0,
+                                currentPkg = targetsLabel,
+                                lines = (it.lines + "--- Clean System Caches ($targetsLabel) ---").takeLast(200),
+                                wipeSuccessSeq = it.wipeSuccessSeq,
+                                wipeSuccessSummary = it.wipeSuccessSummary,
+                            )
+                        }
+                        activeJobSeq += 1L
+                        activeJobSeq
+                    }
+                }
+                if (reservedSeq < 0L) {
+                    val hasActiveServiceJob = synchronized(taskLock) { activeJob?.isActive == true }
+                    if (!hasActiveServiceJob) stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                val startWallMs = System.currentTimeMillis()
+                val initial = buildProgressNotification("Clean System Caches", 0, 0, targetsLabel, startWallMs)
+                if (!promoteToForeground(initial, startId)) {
+                    synchronized(taskLock) {
+                        if (activeJobSeq == reservedSeq) {
+                            activeJob = null
+                            serviceJobActive.set(false)
+                        }
+                    }
+                    _runtimeState.update {
+                        it.copy(
+                            isRunning = false,
+                            currentPkg = "",
+                            statusBanner = "Could not start foreground notification service.",
+                            isBannerError = true,
+                        )
+                    }
+                    return START_NOT_STICKY
+                }
+                launchWipeJob(reservedSeq, dalvik, resource, pkgCache, targetsLabel)
+                START_NOT_STICKY
+            }
             else -> {
                 stopSelf(startId)
                 START_NOT_STICKY
@@ -212,8 +278,10 @@ class DexoptForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        cancelActiveProcessAsync()
-        serviceJobActive.set(false)
+        if (serviceJobActive.get()) {
+            cancelActiveProcessAsync()
+            serviceJobActive.set(false)
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -334,6 +402,20 @@ class DexoptForegroundService : Service() {
                         )
                     }
                     postCompletionNotification(this@DexoptForegroundService, title, body)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val msg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    _runtimeState.update {
+                        it.copy(
+                            isRunning = false,
+                            currentPkg = "",
+                            lines = (it.lines + "! Dexopt error: $msg").takeLast(200),
+                            statusBanner = "Dexopt failed: $msg",
+                            isBannerError = true,
+                        )
+                    }
+                    postCompletionNotification(this@DexoptForegroundService, "Dexopt failed", msg)
                 } finally {
                     _runtimeState.update {
                         if (it.isRunning) {
@@ -341,6 +423,103 @@ class DexoptForegroundService : Service() {
                                 isRunning = false,
                                 currentPkg = "",
                                 statusBanner = it.statusBanner ?: "Optimization interrupted.",
+                                isBannerError = true,
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    val stopId = synchronized(taskLock) {
+                        if (activeJobSeq == seq) {
+                            activeJob = null
+                            serviceJobActive.set(false)
+                            latestStartId
+                        } else {
+                            -1
+                        }
+                    }
+                    if (stopId >= 0) {
+                        if (stopSelfResult(stopId)) stopForegroundCompat()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchWipeJob(
+        seq: Long,
+        dalvik: Boolean,
+        resource: Boolean,
+        pkgCache: Boolean,
+        targetsLabel: String,
+    ) {
+        synchronized(taskLock) {
+            activeJob = serviceScope.launch {
+                var wipedAny = false
+                try {
+                    val rc = if (cancelledFlag.get()) {
+                        130
+                    } else {
+                        DexoptEngine.wipeSystemCaches(
+                            dalvik = dalvik,
+                            resource = resource,
+                            packageCache = pkgCache,
+                            activeProcessRef = activeProcessRef,
+                            isCancelled = cancelledFlag::get,
+                        ) { line ->
+                            if (line.startsWith("CACHE_WIPED|")) {
+                                wipedAny = line.substringAfter('|').trim() == "1"
+                            } else {
+                                _runtimeState.update { it.copy(lines = (it.lines + line).takeLast(200)) }
+                            }
+                        }
+                    }
+                    val wasCancelled = cancelledFlag.getAndSet(false) || rc == 130
+                    val title = when {
+                        wasCancelled -> "Cache cleanup cancelled"
+                        rc == 0 && !wipedAny -> "No cache files removed"
+                        rc == 0 -> "System caches cleared"
+                        else -> "Cache cleanup finished with warning"
+                    }
+                    val body = when {
+                        wasCancelled -> "Cancelled by user."
+                        rc == 0 && !wipedAny -> "Selected directories were not present on this device."
+                        rc == 0 -> "Cleared: $targetsLabel. Reboot to rebuild cleanly."
+                        else -> "Exited with code $rc ($targetsLabel)."
+                    }
+                    val isErr = !wasCancelled && rc != 0
+                    _runtimeState.update {
+                        it.copy(
+                            isRunning = false,
+                            currentPkg = "",
+                            statusBanner = "$title: $body",
+                            isBannerError = isErr,
+                            wipeSuccessSeq = if (!wasCancelled && rc == 0 && wipedAny) it.wipeSuccessSeq + 1L else it.wipeSuccessSeq,
+                            wipeSuccessSummary = if (!wasCancelled && rc == 0 && wipedAny) "Cleared: $targetsLabel." else it.wipeSuccessSummary,
+                        )
+                    }
+                    postCompletionNotification(this@DexoptForegroundService, title, body)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val msg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    _runtimeState.update {
+                        it.copy(
+                            isRunning = false,
+                            currentPkg = "",
+                            lines = (it.lines + "! Cache cleanup error: $msg").takeLast(200),
+                            statusBanner = "Cache cleanup failed: $msg",
+                            isBannerError = true,
+                        )
+                    }
+                    postCompletionNotification(this@DexoptForegroundService, "Cache cleanup failed", msg)
+                } finally {
+                    _runtimeState.update {
+                        if (it.isRunning) {
+                            it.copy(
+                                isRunning = false,
+                                currentPkg = "",
+                                statusBanner = it.statusBanner ?: "Cache cleanup interrupted.",
                                 isBannerError = true,
                             )
                         } else {
@@ -404,10 +583,14 @@ class DexoptForegroundService : Service() {
         private const val PROGRESS_NOTIF_ID = 2101
         private const val RESULT_NOTIF_ID = 2102
         const val ACTION_START = "com.dev.togi.action.DEXOPT_START"
+        const val ACTION_WIPE_CACHES = "com.dev.togi.action.WIPE_CACHES"
         const val ACTION_CANCEL = "com.dev.togi.action.DEXOPT_CANCEL"
         const val EXTRA_MODE = "mode"
         const val EXTRA_TARGET = "target"
         const val EXTRA_PACKAGE = "package"
+        const val EXTRA_WIPE_DALVIK = "wipe_dalvik"
+        const val EXTRA_WIPE_RESOURCE = "wipe_resource"
+        const val EXTRA_WIPE_PACKAGE = "wipe_package"
 
         private val _runtimeState = MutableStateFlow(DexoptRuntimeState())
         val runtimeState: StateFlow<DexoptRuntimeState> = _runtimeState.asStateFlow()
@@ -475,7 +658,15 @@ class DexoptForegroundService : Service() {
             return runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
-        fun activeProcessRef(): AtomicReference<Process?> = activeProcessRef
+        fun startWipeCaches(context: Context, dalvik: Boolean, resource: Boolean, packageCache: Boolean): Result<Unit> {
+            val intent = Intent(context, DexoptForegroundService::class.java).apply {
+                action = ACTION_WIPE_CACHES
+                putExtra(EXTRA_WIPE_DALVIK, dalvik)
+                putExtra(EXTRA_WIPE_RESOURCE, resource)
+                putExtra(EXTRA_WIPE_PACKAGE, packageCache)
+            }
+            return runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
 
         fun cancelActiveProcessAsync() {
             cancelledFlag.set(true)
@@ -496,37 +687,14 @@ class DexoptForegroundService : Service() {
 
         fun clearLog() {
             if (_runtimeState.value.isRunning) return
-            _runtimeState.update { it.copy(done = 0, okCount = 0, total = 0, currentPkg = "", lines = emptyList(), statusBanner = null) }
-        }
-
-        fun beginMaintenance(label: String): Boolean = synchronized(taskLock) {
-            if (_runtimeState.value.isRunning) return false
-            cancelledFlag.set(false)
             _runtimeState.update {
                 it.copy(
-                    isRunning = true,
-                    activeLabel = label,
                     done = 0,
                     okCount = 0,
                     total = 0,
-                    currentPkg = label,
-                    lines = (it.lines + "--- $label ---").takeLast(200),
-                )
-            }
-            true
-        }
-
-        fun appendLine(line: String) {
-            _runtimeState.update { it.copy(lines = (it.lines + line).takeLast(200)) }
-        }
-
-        fun finishMaintenance(banner: String, isError: Boolean) {
-            _runtimeState.update {
-                it.copy(
-                    isRunning = false,
                     currentPkg = "",
-                    statusBanner = banner,
-                    isBannerError = isError,
+                    lines = emptyList(),
+                    statusBanner = null,
                 )
             }
         }

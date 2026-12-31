@@ -17,7 +17,7 @@ class DexoptEngineTest {
     @Test
     fun buildDexoptScript_handlesModesTargetsAndRejectsBadPackageNames() {
         val userSpeed = DexoptEngine.buildDexoptScript(DexoptMode.SPEED_PROFILE, DexoptTarget.USER_APPS)
-        assertTrue(userSpeed.contains("pm list packages -3"))
+        assertTrue(userSpeed.contains("pm list packages --user 0 -3"))
         assertTrue(userSpeed.contains("sed -n 's/^package://p'"))
         assertTrue(userSpeed.contains("DEXOPT_SUMMARY|"))
         assertTrue(userSpeed.contains("cmd package compile -m speed-profile -f"))
@@ -56,6 +56,12 @@ class DexoptEngineTest {
 
         val overflowSafe = DexoptEngine.parseSystemCacheLines(listOf("CACHE|dalvik|1|999999999999999999|1"))
         assertTrue(overflowSafe.dalvik.bytes >= 0L)
+        assertTrue(overflowSafe.dalvik.readable)
+
+        val unreadable = DexoptEngine.parseSystemCacheLines(listOf("CACHE|dalvik|1|-1|5"))
+        assertTrue(unreadable.loaded)
+        assertFalse(unreadable.dalvik.readable)
+        assertEquals(5L, unreadable.dalvik.files)
 
         val missing = DexoptEngine.parseSystemCacheLines(emptyList())
         assertFalse(missing.loaded)
@@ -70,7 +76,9 @@ class DexoptEngineTest {
         assertFalse(dalvikOnly.contains(DexoptEngine.CACHE_PATH_PACKAGE))
 
         val all = DexoptEngine.buildSystemCachesWipeScript(dalvik = true, resource = true, packageCache = true)
-        assertTrue(all.contains("[ ! -d \"\$dir\" ] || [ -L \"\$dir\" ]"))
+        assertTrue(all.indexOf("if [ -L \"\$dir\" ]") < all.indexOf("if [ ! -e \"\$dir\" ]"))
+        assertTrue(all.contains("-depth -mindepth 1"))
+        assertTrue(all.contains("CACHE_WIPED|\$wiped"))
         assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_RESOURCE}' 0"))
         assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_PACKAGE}' 0"))
         assertFalse(all.contains("rm -rf"))
@@ -113,5 +121,11 @@ class DexoptEngineTest {
         val fields = ShellRunner.parseProcStatTailFields("1234 (my (weird) proc) S 42 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 987654")
         assertEquals("42", fields?.getOrNull(1))
         assertEquals("987654", fields?.getOrNull(19))
+
+        assertEquals("Togi · Speed Profile (50%)" to "5 / 10 · com.example.app", DexoptNotificationFormatter.formatProgress("Speed Profile", 5, 10, "com.example.app"))
+        assertTrue(DexoptNotificationFormatter.shouldEmitThrottledUpdate(0L, 100L, 1, 10))
+        assertFalse(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 1, 10))
+        assertTrue(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 10, 10))
+        assertEquals("1m 5s", DexoptEngine.formatDuration(65_000L))
     }
 }

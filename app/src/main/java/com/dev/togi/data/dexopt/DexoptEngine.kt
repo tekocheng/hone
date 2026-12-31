@@ -67,7 +67,7 @@ object DexoptEngine {
                 exit ${'$'}rc
             """.trimIndent()
         }
-        val listFlag = if (target == DexoptTarget.USER_APPS) "-3" else ""
+        val listFlag = if (target == DexoptTarget.USER_APPS) "--user 0 -3" else "--user 0"
         return """
             raw_pkgs="${'$'}(pm list packages $listFlag 2>&1)"
             pm_rc=${'$'}?
@@ -108,9 +108,15 @@ object DexoptEngine {
           key="${'$'}1"
           p="${'$'}2"
           if [ -d "${'$'}p" ] && [ ! -L "${'$'}p" ]; then
-            set -- ${'$'}(du -sk "${'$'}p" 2>/dev/null)
-            kb="${'$'}{1:-0}"
-            case "${'$'}kb" in ''|*[!0-9]*) kb=0 ;; esac
+            du_out="${'$'}(du -sk "${'$'}p" 2>/dev/null)"
+            du_rc=${'$'}?
+            if [ "${'$'}du_rc" -ne 0 ]; then
+              kb="-1"
+            else
+              set -- ${'$'}du_out
+              kb="${'$'}{1:-0}"
+              case "${'$'}kb" in ''|*[!0-9]*) kb="-1" ;; esac
+            fi
             files="${'$'}(find "${'$'}p" -type f 2>/dev/null | wc -l | tr -d '[:space:]')"
             case "${'$'}files" in ''|*[!0-9]*) files=0 ;; esac
             echo "CACHE|${'$'}key|1|${'$'}kb|${'$'}files"
@@ -129,9 +135,11 @@ object DexoptEngine {
             val parts = row.split('|')
             if (parts.size < 5) return null
             val exists = parts[2].trim() == "1"
-            val kb = parts[3].trim().toLongOrNull()?.coerceIn(0L, Long.MAX_VALUE / 1024L) ?: 0L
+            val rawKb = parts[3].trim().toLongOrNull()
+            val readable = rawKb != null && rawKb >= 0L
+            val kb = if (readable) rawKb!!.coerceIn(0L, Long.MAX_VALUE / 1024L) else 0L
             val files = parts[4].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            return CacheDirStats(path = path, exists = exists, bytes = kb * 1024L, files = files)
+            return CacheDirStats(path = path, exists = exists, bytes = kb * 1024L, files = files, readable = readable)
         }
         val dalvik = parseEntry("dalvik", CACHE_PATH_DALVIK)
         val resource = parseEntry("resource", CACHE_PATH_RESOURCE)
@@ -164,28 +172,32 @@ object DexoptEngine {
         }
         return buildString {
             appendLine("rc=0")
+            appendLine("wiped=0")
             appendLine("wipe_cache_dir() {")
             appendLine("  label=\"\$1\"; dir=\"\$2\"; keep_subdirs=\"\$3\"")
+            appendLine("  if [ -L \"\$dir\" ]; then echo \"! \$label (\$dir): symlink blocked\"; rc=1; return 0; fi")
             appendLine("  if [ ! -e \"\$dir\" ]; then echo \"- \$label (\$dir): not present, skipped\"; return 0; fi")
-            appendLine("  if [ ! -d \"\$dir\" ] || [ -L \"\$dir\" ]; then echo \"! \$label (\$dir): symlink or non-directory blocked\"; rc=1; return 0; fi")
-            appendLine("  find \"\$dir\" -mindepth 1 -depth -type f -exec rm -f {} + 2>&1 || rc=1")
-            appendLine("  find \"\$dir\" -mindepth 1 -depth -type l -exec rm -f {} + 2>&1 || rc=1")
+            appendLine("  if [ ! -d \"\$dir\" ]; then echo \"! \$label (\$dir): non-directory blocked\"; rc=1; return 0; fi")
+            appendLine("  find \"\$dir\" -depth -mindepth 1 -type f -exec rm -f {} + 2>&1 || rc=1")
+            appendLine("  find \"\$dir\" -depth -mindepth 1 -type l -exec rm -f {} + 2>&1 || rc=1")
             appendLine("  if [ \"\$keep_subdirs\" = \"0\" ]; then")
-            appendLine("    find \"\$dir\" -mindepth 1 -depth -type d -exec rmdir {} + 2>/dev/null || true")
+            appendLine("    find \"\$dir\" -depth -mindepth 1 -type d -exec rmdir {} + 2>/dev/null || true")
             appendLine("  fi")
+            appendLine("  wiped=1")
             appendLine("  echo \"- Cleared \$label (\$dir/*; root dir & SELinux preserved)\"")
             appendLine("}")
             if (dalvik) appendLine("wipe_cache_dir 'Dalvik/ART Cache' '$CACHE_PATH_DALVIK' 1")
             if (resource) appendLine("wipe_cache_dir 'Resource Cache' '$CACHE_PATH_RESOURCE' 0")
             if (packageCache) appendLine("wipe_cache_dir 'Package Cache' '$CACHE_PATH_PACKAGE' 0")
             appendLine("sync")
+            appendLine("echo \"CACHE_WIPED|\$wiped\"")
             appendLine("exit \"\$rc\"")
         }.trimEnd()
     }
 
     suspend fun listInstalledUserPackagesChecked(): Result<List<String>> = withContext(Dispatchers.IO) {
         val script = """
-            raw="${'$'}(pm list packages -3 2>&1)"
+            raw="${'$'}(pm list packages --user 0 -3 2>&1)"
             rc=${'$'}?
             if [ "${'$'}rc" -ne 0 ]; then
               printf '%s\n' "${'$'}raw" | head -n1
@@ -262,7 +274,14 @@ object DexoptEngine {
         }
         val out = mutableListOf<String>()
         val rc = ShellRunner.runRootStreaming("svc power reboot || reboot", { out += it }, timeoutSeconds = 10L)
-        if (rc == 0) {
+        val hasRealError = out.any {
+            it.contains("denied", ignoreCase = true) ||
+                it.contains("not found", ignoreCase = true) ||
+                it.contains("error", ignoreCase = true) ||
+                it.contains("unavailable", ignoreCase = true)
+        }
+        // Shutdown can SIGKILL/SIGTERM the root shell mid-call (137/143).
+        if (rc == 0 || ((rc == 137 || rc == 143) && !hasRealError)) {
             Result.success(Unit)
         } else {
             Result.failure(IllegalStateException(out.lastOrNull { it.isNotBlank() } ?: "Reboot command failed (exit $rc)."))

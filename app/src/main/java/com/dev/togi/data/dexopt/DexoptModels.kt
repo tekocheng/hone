@@ -33,6 +33,7 @@ data class CacheDirStats(
     val exists: Boolean = false,
     val bytes: Long = 0L,
     val files: Long = 0L,
+    val readable: Boolean = true,
 )
 
 @Immutable
@@ -55,4 +56,6 @@ data class DexoptRuntimeState(
     val lines: List<String> = emptyList(),
     val statusBanner: String? = null,
     val isBannerError: Boolean = false,
+    val wipeSuccessSeq: Long = 0L,
+    val wipeSuccessSummary: String = "",
 )

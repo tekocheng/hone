@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -859,6 +860,7 @@ private fun TogiMainScreen(
                 state.loadingCaches -> "Scanning..."
                 !caches.loaded -> "Tap rescan"
                 !stat.exists -> "Not present"
+                !stat.readable -> "Unreadable (${stat.files} files)"
                 else -> "${DexoptEngine.formatBytes(stat.bytes)} (${stat.files} files)"
             }
             val dalvikLabel = formatStat(caches.dalvik)
@@ -1043,15 +1045,16 @@ private fun TogiMainScreen(
     }
 
     if (state.showCacheDialog) {
-        var cleanDalvik by remember { mutableStateOf(true) }
-        var cleanResource by remember { mutableStateOf(false) }
-        var cleanPackage by remember { mutableStateOf(false) }
-        var showAdvanced by remember { mutableStateOf(false) }
+        var cleanDalvik by rememberSaveable { mutableStateOf(true) }
+        var cleanResource by rememberSaveable { mutableStateOf(false) }
+        var cleanPackage by rememberSaveable { mutableStateOf(false) }
+        var showAdvanced by rememberSaveable { mutableStateOf(false) }
         val caches = state.cacheStats
         fun detailSize(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
             state.loadingCaches -> "Scanning..."
             !caches.loaded -> "Unknown size"
             !stat.exists -> "Not present"
+            !stat.readable -> "Unreadable"
             else -> DexoptEngine.formatBytes(stat.bytes)
         }
         AlertDialog(
@@ -1156,8 +1159,8 @@ private fun TogiMainScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = onConfirmReboot) {
-                    Text("Reboot Now")
+                Button(onClick = onConfirmReboot, enabled = !state.isRebooting) {
+                    Text(if (state.isRebooting) "Rebooting..." else "Reboot Now")
                 }
             },
             dismissButton = {

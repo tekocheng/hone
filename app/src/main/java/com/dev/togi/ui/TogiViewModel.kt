@@ -50,6 +50,7 @@ data class TogiUiState(
     val showCacheDialog: Boolean = false,
     val showPostWipeRebootDialog: Boolean = false,
     val postWipeSummary: String = "",
+    val isRebooting: Boolean = false,
     val localNotice: String = "",
     val localNoticeIsError: Boolean = false,
     val runtime: DexoptRuntimeState = DexoptRuntimeState(),
@@ -59,6 +60,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var accessJob: Job? = null
     private var accessSeq: Long = 0L
+    private var lastHandledWipeSeq: Long = DexoptForegroundService.runtimeState.value.wipeSuccessSeq
 
     private val _state = MutableStateFlow(
         TogiUiState(
@@ -79,7 +81,18 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         DexoptForegroundService.ensureChannels(application)
         viewModelScope.launch {
             DexoptForegroundService.runtimeState.collect { rt ->
-                _state.update { it.copy(runtime = rt) }
+                val showReboot = rt.wipeSuccessSeq > lastHandledWipeSeq
+                if (showReboot) {
+                    lastHandledWipeSeq = rt.wipeSuccessSeq
+                    if (_state.value.privilege.hasRoot) refreshCacheStats()
+                }
+                _state.update {
+                    it.copy(
+                        runtime = rt,
+                        showPostWipeRebootDialog = if (showReboot) true else it.showPostWipeRebootDialog,
+                        postWipeSummary = if (showReboot) rt.wipeSuccessSummary else it.postWipeSummary,
+                    )
+                }
             }
         }
         ShizukuBridge.setOnStateChangedListener {
@@ -158,6 +171,9 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
                     shizukuStatus = shz,
                     checkingAccess = false,
                     notificationsAllowed = isNotificationPermissionGranted(getApplication()),
+                    cacheStats = if (priv.hasRoot) it.cacheStats else SystemCacheStats(),
+                    packages = if (priv.hasShell) it.packages else emptyList(),
+                    packagesError = if (priv.hasShell) it.packagesError else "",
                 )
             }
             if (priv.hasRoot) refreshCacheStats()
@@ -207,9 +223,14 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadUserPackages() {
         if (!_state.value.privilege.hasShell || _state.value.loadingPackages) return
+        val seq = accessSeq
         viewModelScope.launch {
             _state.update { it.copy(loadingPackages = true, packagesError = "") }
             val result = DexoptEngine.listInstalledUserPackagesChecked()
+            if (seq != accessSeq || !_state.value.privilege.hasShell) {
+                _state.update { it.copy(loadingPackages = false) }
+                return@launch
+            }
             result.onSuccess { pkgs ->
                 _state.update { st ->
                     val kept = st.selectedPackage.takeIf { it in pkgs } ?: pkgs.firstOrNull().orEmpty()
@@ -297,21 +318,26 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun rebootSystemNow() {
-        _state.update { it.copy(showPostWipeRebootDialog = false, postWipeSummary = "") }
+        if (_state.value.isRebooting) return
+        _state.update { it.copy(showPostWipeRebootDialog = false, postWipeSummary = "", isRebooting = true) }
         viewModelScope.launch {
             DexoptEngine.rebootSystem().onFailure { err ->
                 _state.update {
                     it.copy(
+                        isRebooting = false,
                         localNotice = err.message ?: "Reboot failed.",
                         localNoticeIsError = true,
                     )
                 }
+            }.onSuccess {
+                _state.update { it.copy(isRebooting = false) }
             }
         }
     }
 
     fun wipeSystemCachesConfirmed(dalvik: Boolean, resource: Boolean, packageCache: Boolean) {
         _state.update { it.copy(showCacheDialog = false, localNotice = "") }
+        if (_state.value.runtime.isRunning) return
         if (!dalvik && !resource && !packageCache) {
             _state.update { it.copy(localNotice = "Select at least one cache target.", localNoticeIsError = true) }
             return
@@ -320,47 +346,13 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(localNotice = "Root access is required to clear system caches.", localNoticeIsError = true) }
             return
         }
-        val targetsLabel = listOfNotNull(
-            if (dalvik) "Dalvik/ART" else null,
-            if (resource) "Resource" else null,
-            if (packageCache) "Package" else null,
-        ).joinToString(", ")
-        if (!DexoptForegroundService.beginMaintenance("Clean System Caches ($targetsLabel)")) return
-        viewModelScope.launch {
-            var rc = 1
-            try {
-                rc = DexoptEngine.wipeSystemCaches(
-                    dalvik = dalvik,
-                    resource = resource,
-                    packageCache = packageCache,
-                    activeProcessRef = DexoptForegroundService.activeProcessRef(),
-                    isCancelled = DexoptForegroundService::isCancelled,
-                ) { line ->
-                    DexoptForegroundService.appendLine(line)
-                }
-            } finally {
-                val cancelled = DexoptForegroundService.isCancelled() || rc == 130
-                val title = when {
-                    cancelled -> "Cache cleanup cancelled"
-                    rc == 0 -> "System caches cleared"
-                    else -> "Cache cleanup finished with warning"
-                }
-                val body = when {
-                    cancelled -> "Cancelled by user."
-                    rc == 0 -> "Cleared: $targetsLabel. Reboot to rebuild cleanly."
-                    else -> "Exited with code $rc ($targetsLabel)."
-                }
-                DexoptForegroundService.finishMaintenance("$title: $body", isError = !cancelled && rc != 0)
-                DexoptForegroundService.postCompletionNotification(getApplication(), title, body)
-                if (!cancelled && rc == 0) {
-                    _state.update {
-                        it.copy(
-                            showPostWipeRebootDialog = true,
-                            postWipeSummary = "Cleared: $targetsLabel.",
-                        )
-                    }
-                }
-                refreshCacheStats()
+        val started = DexoptForegroundService.startWipeCaches(getApplication(), dalvik, resource, packageCache)
+        if (started.isFailure) {
+            _state.update {
+                it.copy(
+                    localNotice = "Failed to start cache cleanup service: ${started.exceptionOrNull()?.message ?: "unknown error"}",
+                    localNoticeIsError = true,
+                )
             }
         }
     }
