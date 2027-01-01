@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.dev.togi"
+    namespace = "com.dev.hone"
     compileSdk = 37
 
     val baseVersion = "1.0.2"
@@ -45,7 +45,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.dev.togi"
+        applicationId = "com.dev.hone"
         minSdk = 26
         targetSdk = 35
         versionCode = computedVersionCode
@@ -57,14 +57,14 @@ android {
         localeFilters += listOf("en")
     }
 
-    val ksFile = System.getenv("TOGI_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
-    val ksPass = System.getenv("TOGI_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-    val keyAliasEnv = System.getenv("TOGI_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-    val keyPassEnv = System.getenv("TOGI_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val ksFile = System.getenv("HONE_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+    val ksPass = System.getenv("HONE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    val keyAliasEnv = System.getenv("HONE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    val keyPassEnv = System.getenv("HONE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
     val anySigningEnv = listOf(ksFile, ksPass, keyAliasEnv, keyPassEnv).any { it != null }
     val allSigningEnv = listOf(ksFile, ksPass, keyAliasEnv, keyPassEnv).all { it != null }
     if (anySigningEnv && !allSigningEnv) {
-        error("Incomplete TOGI_* signing environment variables; set all four or none.")
+        error("Incomplete HONE_* signing environment variables; set all four or none.")
     }
 
     signingConfigs {

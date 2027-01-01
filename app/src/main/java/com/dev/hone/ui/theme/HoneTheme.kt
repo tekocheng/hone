@@ -1,4 +1,4 @@
-package com.dev.togi.ui.theme
+package com.dev.hone.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -15,7 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 // Sumi-jade palette (WCAG AA verified >= 6.74:1 buttons, >= 8.12:1 muted copy).
-private val TogiLightColors = lightColorScheme(
+private val HoneLightColors = lightColorScheme(
     primary = Color(0xFF1B6660),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFD2EBE8),
@@ -37,7 +37,7 @@ private val TogiLightColors = lightColorScheme(
     onErrorContainer = Color(0xFF41120E),
 )
 
-private val TogiDarkColors = darkColorScheme(
+private val HoneDarkColors = darkColorScheme(
     primary = Color(0xFF74CBC3),
     onPrimary = Color(0xFF0B1615),
     primaryContainer = Color(0xFF193E3B),
@@ -59,14 +59,14 @@ private val TogiDarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFF9DDD9),
 )
 
-private val TogiShapes = Shapes(
+private val HoneShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
     large = RoundedCornerShape(20.dp),
 )
 
 @Composable
-fun TogiTheme(
+fun HoneTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
@@ -76,12 +76,12 @@ fun TogiTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> TogiDarkColors
-        else -> TogiLightColors
+        darkTheme -> HoneDarkColors
+        else -> HoneLightColors
     }
     MaterialTheme(
         colorScheme = colorScheme,
-        shapes = TogiShapes,
+        shapes = HoneShapes,
         content = content,
     )
 }

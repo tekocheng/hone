@@ -1,4 +1,4 @@
-package com.dev.togi
+package com.dev.hone
 
 import android.Manifest
 import android.graphics.Color
@@ -14,14 +14,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.dev.togi.data.dexopt.AppCacheConfirmMode
-import com.dev.togi.data.dexopt.ThemePreference
-import com.dev.togi.ui.TogiRoot
-import com.dev.togi.ui.TogiViewModel
-import com.dev.togi.ui.theme.TogiTheme
+import com.dev.hone.data.dexopt.AppCacheConfirmMode
+import com.dev.hone.data.dexopt.ThemePreference
+import com.dev.hone.ui.HoneRoot
+import com.dev.hone.ui.HoneViewModel
+import com.dev.hone.ui.theme.HoneTheme
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: TogiViewModel by viewModels()
+    private val viewModel: HoneViewModel by viewModels()
     private var startAfterNotifPrompt = false
 
     private val notifPermLauncher = registerForActivityResult(
@@ -59,8 +59,8 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
-            TogiTheme(darkTheme = darkTheme, dynamicColor = state.dynamicColor) {
-                TogiRoot(
+            HoneTheme(darkTheme = darkTheme, dynamicColor = state.dynamicColor) {
+                HoneRoot(
                     state = state,
                     onSetTheme = { viewModel.setThemePreference(it) },
                     onSetDynamicColor = { viewModel.setDynamicColor(it) },
@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startDexoptWithNotificationCheck() {
-        val granted = TogiViewModel.isNotificationPermissionGranted(this)
+        val granted = HoneViewModel.isNotificationPermissionGranted(this)
         if (!granted && !viewModel.hasAskedNotificationPermission()) {
             requestNotifPermission(startAfter = true)
             return

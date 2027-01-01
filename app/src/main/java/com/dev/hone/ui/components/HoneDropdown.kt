@@ -1,4 +1,4 @@
-package com.dev.togi.ui.components
+package com.dev.hone.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -44,7 +44,7 @@ data class DropdownOption<T>(
 )
 
 @Composable
-fun <T> TogiDropdown(
+fun <T> HoneDropdown(
     label: String,
     options: List<DropdownOption<T>>,
     selectedValue: T?,

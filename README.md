@@ -1,4 +1,4 @@
-# Togi (`com.dev.togi`)
+# Hone (`com.dev.hone`)
 
 Minimal Android utility for ART Dexopt/Dexoat compilation and system cache cleanup.
 

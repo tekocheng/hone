@@ -1,4 +1,4 @@
-package com.dev.togi.service
+package com.dev.hone.service
 
 import android.Manifest
 import android.app.Notification
@@ -15,15 +15,15 @@ import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.dev.togi.MainActivity
-import com.dev.togi.R
-import com.dev.togi.data.dexopt.AppCacheCleanSummary
-import com.dev.togi.data.dexopt.AppCacheEngine
-import com.dev.togi.data.dexopt.DexoptEngine
-import com.dev.togi.data.dexopt.DexoptMode
-import com.dev.togi.data.dexopt.DexoptRuntimeState
-import com.dev.togi.data.dexopt.DexoptTarget
-import com.dev.togi.data.shell.ShellRunner
+import com.dev.hone.MainActivity
+import com.dev.hone.R
+import com.dev.hone.data.dexopt.AppCacheCleanSummary
+import com.dev.hone.data.dexopt.AppCacheEngine
+import com.dev.hone.data.dexopt.DexoptEngine
+import com.dev.hone.data.dexopt.DexoptMode
+import com.dev.hone.data.dexopt.DexoptRuntimeState
+import com.dev.hone.data.dexopt.DexoptTarget
+import com.dev.hone.data.shell.ShellRunner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +55,7 @@ object DexoptNotificationFormatter {
     ): Pair<String, String> {
         val pct = progressPercent(done, total)
         val cleanMode = modeLabel.ifBlank { "Dexopt" }
-        val title = if (pct != null) "Togi · $cleanMode ($pct%)" else "Togi · $cleanMode"
+        val title = if (pct != null) "Hone · $cleanMode ($pct%)" else "Hone · $cleanMode"
         val cleanPkg = currentPkg.trim()
         val body = when {
             total > 0 && cleanPkg.isNotBlank() -> "$done / $total · $cleanPkg"
@@ -646,14 +646,14 @@ class DexoptForegroundService : Service() {
     }
 
     companion object {
-        const val CHANNEL_PROGRESS = "togi_dexopt_progress"
-        const val CHANNEL_RESULT = "togi_dexopt_result"
+        const val CHANNEL_PROGRESS = "hone_dexopt_progress"
+        const val CHANNEL_RESULT = "hone_dexopt_result"
         private const val PROGRESS_NOTIF_ID = 2101
         private const val RESULT_NOTIF_ID = 2102
-        const val ACTION_START = "com.dev.togi.action.DEXOPT_START"
-        const val ACTION_WIPE_CACHES = "com.dev.togi.action.WIPE_CACHES"
-        const val ACTION_CLEAN_APP_CACHES = "com.dev.togi.action.CLEAN_APP_CACHES"
-        const val ACTION_CANCEL = "com.dev.togi.action.DEXOPT_CANCEL"
+        const val ACTION_START = "com.dev.hone.action.DEXOPT_START"
+        const val ACTION_WIPE_CACHES = "com.dev.hone.action.WIPE_CACHES"
+        const val ACTION_CLEAN_APP_CACHES = "com.dev.hone.action.CLEAN_APP_CACHES"
+        const val ACTION_CANCEL = "com.dev.hone.action.DEXOPT_CANCEL"
         const val EXTRA_MODE = "mode"
         const val EXTRA_TARGET = "target"
         const val EXTRA_PACKAGE = "package"
@@ -677,7 +677,7 @@ class DexoptForegroundService : Service() {
             if (nm.getNotificationChannel(CHANNEL_PROGRESS) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL_PROGRESS, "Dexopt Progress", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "Ongoing status bar progress while Togi compiles apps."
+                        description = "Ongoing status bar progress while Hone compiles apps."
                         setShowBadge(false)
                     },
                 )

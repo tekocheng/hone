@@ -1,4 +1,4 @@
-package com.dev.togi.ui
+package com.dev.hone.ui
 
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
@@ -92,22 +92,22 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.dev.togi.BuildConfig
-import com.dev.togi.R
-import com.dev.togi.data.dexopt.AppCacheConfirmMode
-import com.dev.togi.data.dexopt.AppCacheEngine
-import com.dev.togi.data.dexopt.DexoptEngine
-import com.dev.togi.data.dexopt.DexoptMode
-import com.dev.togi.data.dexopt.DexoptTarget
-import com.dev.togi.data.dexopt.ThemePreference
-import com.dev.togi.data.shell.ShizukuStatus
-import com.dev.togi.data.updater.UpdateChannel
-import com.dev.togi.ui.components.DropdownOption
-import com.dev.togi.ui.components.TogiDropdown
+import com.dev.hone.BuildConfig
+import com.dev.hone.R
+import com.dev.hone.data.dexopt.AppCacheConfirmMode
+import com.dev.hone.data.dexopt.AppCacheEngine
+import com.dev.hone.data.dexopt.DexoptEngine
+import com.dev.hone.data.dexopt.DexoptMode
+import com.dev.hone.data.dexopt.DexoptTarget
+import com.dev.hone.data.dexopt.ThemePreference
+import com.dev.hone.data.shell.ShizukuStatus
+import com.dev.hone.data.updater.UpdateChannel
+import com.dev.hone.ui.components.DropdownOption
+import com.dev.hone.ui.components.HoneDropdown
 
 @Composable
-fun TogiRoot(
-    state: TogiUiState,
+fun HoneRoot(
+    state: HoneUiState,
     onSetTheme: (ThemePreference) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onCycleTheme: (Boolean) -> Unit,
@@ -165,7 +165,7 @@ fun TogiRoot(
         label = "setup_or_main",
     ) { setupDone ->
         if (!setupDone) {
-            TogiSetupWizard(
+            HoneSetupWizard(
                 state = state,
                 onSetTheme = onSetTheme,
                 onSetDynamicColor = onSetDynamicColor,
@@ -176,7 +176,7 @@ fun TogiRoot(
                 onFinish = onCompleteWizard,
             )
         } else {
-            TogiMainScreen(
+            HoneMainScreen(
                 state = state,
                 onCycleTheme = onCycleTheme,
                 onOpenWizard = onOpenWizard,
@@ -227,8 +227,8 @@ fun TogiRoot(
 }
 
 @Composable
-private fun TogiSetupWizard(
-    state: TogiUiState,
+private fun HoneSetupWizard(
+    state: HoneUiState,
     onSetTheme: (ThemePreference) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onStepChange: (Int) -> Unit,
@@ -257,7 +257,7 @@ private fun TogiSetupWizard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Togi",
+                        text = "Hone",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -320,7 +320,7 @@ private fun TogiSetupWizard(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Togi runs Android dexopt/dexoat compilation and clears system caches safely. Internet access is used only for optional GitHub update checks.",
+                                    text = "Hone runs Android dexopt/dexoat compilation and clears system caches safely. Internet access is used only for optional GitHub update checks.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -388,9 +388,9 @@ private fun TogiSetupWizard(
                                         )
                                         Text(
                                             text = if (supportsDynamic) {
-                                                "Use wallpaper colors on Android 12+. Turn off for Togi's sumi-jade palette."
+                                                "Use wallpaper colors on Android 12+. Turn off for Hone's sumi-jade palette."
                                             } else {
-                                                "Requires Android 12+. Using Togi's sumi-jade palette."
+                                                "Requires Android 12+. Using Hone's sumi-jade palette."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (supportsDynamic) {
@@ -487,7 +487,7 @@ private fun TogiSetupWizard(
                                     text = if (state.notificationsAllowed) {
                                         "Notifications are allowed. You will see an ongoing elapsed timer, percentage, Stop action, and completion summary."
                                     } else {
-                                        "Allow notifications so Togi can show live progress, a Stop button in the shade, and completion results."
+                                        "Allow notifications so Hone can show live progress, a Stop button in the shade, and completion results."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -528,7 +528,7 @@ private fun TogiSetupWizard(
                         .weight(1f)
                         .heightIn(min = 48.dp),
                 ) {
-                    Text(if (state.wizardStep < 2) "Continue" else "Open Togi")
+                    Text(if (state.wizardStep < 2) "Continue" else "Open Hone")
                 }
             }
         }
@@ -536,8 +536,8 @@ private fun TogiSetupWizard(
 }
 
 @Composable
-private fun TogiMainScreen(
-    state: TogiUiState,
+private fun HoneMainScreen(
+    state: HoneUiState,
     onCycleTheme: (Boolean) -> Unit,
     onOpenWizard: () -> Unit,
     onRequestNotifications: () -> Unit,
@@ -641,7 +641,7 @@ private fun TogiMainScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Togi",
+                            text = "Hone",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
@@ -818,7 +818,7 @@ private fun TogiMainScreen(
                         )
                     }
 
-                    TogiDropdown(
+                    HoneDropdown(
                         label = "Compilation mode",
                         options = modeOptions,
                         selectedValue = state.mode,
@@ -828,7 +828,7 @@ private fun TogiMainScreen(
 
                     AnimatedVisibility(visible = state.mode != DexoptMode.BG_JOB) {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            TogiDropdown(
+                            HoneDropdown(
                                 label = "Target packages",
                                 options = targetOptions,
                                 selectedValue = state.target,
@@ -1031,7 +1031,7 @@ private fun TogiMainScreen(
             }
 
             val caches = state.cacheStats
-            fun formatStat(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
+            fun formatStat(stat: com.dev.hone.data.dexopt.CacheDirStats): String = when {
                 !state.privilege.hasRoot -> "Root required"
                 state.loadingCaches -> "Scanning..."
                 !caches.loaded -> "Tap rescan"
@@ -1304,7 +1304,7 @@ private fun PackagePickerDialog(
 
 @Composable
 private fun SystemCacheDialog(
-    cacheStats: com.dev.togi.data.dexopt.SystemCacheStats,
+    cacheStats: com.dev.hone.data.dexopt.SystemCacheStats,
     loadingCaches: Boolean,
     onConfirm: (Boolean, Boolean, Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -1313,7 +1313,7 @@ private fun SystemCacheDialog(
     var cleanResource by rememberSaveable { mutableStateOf(false) }
     var cleanPackage by rememberSaveable { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    fun detailSize(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
+    fun detailSize(stat: com.dev.hone.data.dexopt.CacheDirStats): String = when {
         loadingCaches -> "Scanning..."
         !cacheStats.loaded -> "Unknown size"
         !stat.exists -> "Not present"
@@ -1403,7 +1403,7 @@ private fun SystemCacheDialog(
 
 @Composable
 private fun AppCacheManagerDialog(
-    state: TogiUiState,
+    state: HoneUiState,
     onAppCacheQueryChange: (String) -> Unit,
     onSetIncludeCodeCache: (Boolean) -> Unit,
     onToggleCacheSelection: (String) -> Unit,
@@ -1609,7 +1609,7 @@ private fun AppCacheManagerDialog(
 @Composable
 private fun AppCacheConfirmDialog(
     mode: AppCacheConfirmMode,
-    state: TogiUiState,
+    state: HoneUiState,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1701,7 +1701,7 @@ private fun PostWipeRebootDialog(
 
 @Composable
 private fun UpdateDialog(
-    state: TogiUiState,
+    state: HoneUiState,
     onSelectUpdateChannel: (UpdateChannel) -> Unit,
     onSetAutoCheckUpdates: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -1855,7 +1855,7 @@ private fun UpdateDialog(
                                 }
                             } else if (hasVerifiedApk && !state.canInstallPackages) {
                                 Text(
-                                    text = "Allow Togi to install unknown apps in Android settings before installing.",
+                                    text = "Allow Hone to install unknown apps in Android settings before installing.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

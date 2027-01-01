@@ -1,6 +1,6 @@
-package com.dev.togi.data.dexopt
+package com.dev.hone.data.dexopt
 
-import com.dev.togi.data.shell.ShellRunner
+import com.dev.hone.data.shell.ShellRunner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,7 +14,7 @@ data class AppCacheCleanSummary(
 )
 
 object AppCacheEngine {
-    const val DEFAULT_OWN_PKG = "com.dev.togi"
+    const val DEFAULT_OWN_PKG = "com.dev.hone"
     const val MIN_REPORT_KB = 16L
     private const val MAX_KB = Long.MAX_VALUE / 1024L
     private const val SENTINEL_DONE = "APPCACHE_DONE"

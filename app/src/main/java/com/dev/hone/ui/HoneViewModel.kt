@@ -1,4 +1,4 @@
-package com.dev.togi.ui
+package com.dev.hone.ui
 
 import android.Manifest
 import android.app.Application
@@ -8,23 +8,23 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.dev.togi.data.dexopt.AppCacheConfirmMode
-import com.dev.togi.data.dexopt.AppCacheEngine
-import com.dev.togi.data.dexopt.AppCacheScanResult
-import com.dev.togi.data.dexopt.DexoptEngine
-import com.dev.togi.data.dexopt.DexoptMode
-import com.dev.togi.data.dexopt.DexoptRuntimeState
-import com.dev.togi.data.dexopt.DexoptTarget
-import com.dev.togi.data.dexopt.SystemCacheStats
-import com.dev.togi.data.dexopt.ThemePreference
-import com.dev.togi.data.shell.PrivilegeMode
-import com.dev.togi.data.shell.ShellRunner
-import com.dev.togi.data.shell.ShizukuBridge
-import com.dev.togi.data.shell.ShizukuStatus
-import com.dev.togi.data.updater.AppUpdater
-import com.dev.togi.data.updater.AvailableUpdate
-import com.dev.togi.data.updater.UpdateChannel
-import com.dev.togi.service.DexoptForegroundService
+import com.dev.hone.data.dexopt.AppCacheConfirmMode
+import com.dev.hone.data.dexopt.AppCacheEngine
+import com.dev.hone.data.dexopt.AppCacheScanResult
+import com.dev.hone.data.dexopt.DexoptEngine
+import com.dev.hone.data.dexopt.DexoptMode
+import com.dev.hone.data.dexopt.DexoptRuntimeState
+import com.dev.hone.data.dexopt.DexoptTarget
+import com.dev.hone.data.dexopt.SystemCacheStats
+import com.dev.hone.data.dexopt.ThemePreference
+import com.dev.hone.data.shell.PrivilegeMode
+import com.dev.hone.data.shell.ShellRunner
+import com.dev.hone.data.shell.ShizukuBridge
+import com.dev.hone.data.shell.ShizukuStatus
+import com.dev.hone.data.updater.AppUpdater
+import com.dev.hone.data.updater.AvailableUpdate
+import com.dev.hone.data.updater.UpdateChannel
+import com.dev.hone.service.DexoptForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-data class TogiUiState(
+data class HoneUiState(
     val setupCompleted: Boolean = false,
     val wizardStep: Int = 0,
     val privilege: PrivilegeMode = PrivilegeMode.NONE,
@@ -86,7 +86,7 @@ data class TogiUiState(
     val canInstallPackages: Boolean = false,
 )
 
-class TogiViewModel(application: Application) : AndroidViewModel(application) {
+class HoneViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val accessJobRef = AtomicReference<Job?>(null)
     private val accessSeq = AtomicLong(0L)
@@ -101,7 +101,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     private var updateDownloadJob: Job? = null
 
     private val _state = MutableStateFlow(
-        TogiUiState(
+        HoneUiState(
             setupCompleted = prefs.getBoolean(KEY_SETUP_DONE, false),
             themePref = readThemePref(),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
@@ -118,7 +118,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
             canInstallPackages = AppUpdater.canInstallPackages(application),
         ),
     )
-    val state: StateFlow<TogiUiState> = _state.asStateFlow()
+    val state: StateFlow<HoneUiState> = _state.asStateFlow()
 
     init {
         DexoptForegroundService.ensureChannels(application)
@@ -685,7 +685,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
         }
         _state.update {
             it.copy(
-                localNotice = if (notificationsDeniedNotice) "Notifications are blocked; progress stays visible here inside Togi." else "",
+                localNotice = if (notificationsDeniedNotice) "Notifications are blocked; progress stays visible here inside Hone." else "",
                 localNoticeIsError = false,
             )
         }
@@ -766,7 +766,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val PREFS_NAME = "togi_prefs"
+        private const val PREFS_NAME = "hone_prefs"
         private const val KEY_SETUP_DONE = "setup_completed"
         private const val KEY_THEME = "theme_pref"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"

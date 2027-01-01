@@ -1,4 +1,4 @@
-name: Build Togi APK
+name: Build Hone APK
 
 on:
   push:
@@ -16,16 +16,16 @@ jobs:
   release:
     uses: tekocheng/android-ci/.github/workflows/android-release.yml@v1
     with:
-      app_name: Togi
-      artifact_prefix: togi
-      apk_name_pattern: "togi-v{version}-release.apk"
+      app_name: Hone
+      artifact_prefix: hone
+      apk_name_pattern: "hone-v{version}-release.apk"
       gradle_version: "9.7.1"
-      signing_env_prefix: "TOGI_"
+      signing_env_prefix: "HONE_"
       version_pass_mode: env
       checksum_mode: per_apk
       run_lint: true
     secrets:
-      KEYSTORE_BASE64: ${{ secrets.TOGI_KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.TOGI_KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.TOGI_KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.TOGI_KEY_PASSWORD }}
+      KEYSTORE_BASE64: ${{ secrets.HONE_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.HONE_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.HONE_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.HONE_KEY_PASSWORD }}

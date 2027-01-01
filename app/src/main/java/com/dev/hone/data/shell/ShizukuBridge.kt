@@ -1,4 +1,4 @@
-package com.dev.togi.data.shell
+package com.dev.hone.data.shell
 
 import android.content.ComponentName
 import android.content.Context
@@ -6,9 +6,9 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.DeadObjectException
 import android.os.IBinder
-import com.dev.togi.BuildConfig
-import com.dev.togi.shizuku.IShellLineCallback
-import com.dev.togi.shizuku.ITogiShellService
+import com.dev.hone.BuildConfig
+import com.dev.hone.shizuku.IShellLineCallback
+import com.dev.hone.shizuku.IHoneShellService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,7 +46,7 @@ object ShizukuBridge {
     private val bindOpLock = Any()
     private val bindingInFlight = AtomicBoolean(false)
     private val appContextRef = AtomicReference<Context?>(null)
-    private val serviceRef = AtomicReference<ITogiShellService?>(null)
+    private val serviceRef = AtomicReference<IHoneShellService?>(null)
     private val bindLatchRef = AtomicReference<CountDownLatch?>(null)
     private val onStateChangedCallback = AtomicReference<(() -> Unit)?>(null)
     private var bindGeneration: Long = 0L
@@ -73,7 +73,7 @@ object ShizukuBridge {
         return refreshStatus()
     }
 
-    private fun clearServiceLocked(expected: ITogiShellService? = null): Pair<Boolean, Pair<IBinder, IBinder.DeathRecipient>?> {
+    private fun clearServiceLocked(expected: IHoneShellService? = null): Pair<Boolean, Pair<IBinder, IBinder.DeathRecipient>?> {
         val cleared = if (expected != null) {
             serviceRef.compareAndSet(expected, null)
         } else {
@@ -94,12 +94,12 @@ object ShizukuBridge {
         return cleared to oldLink
     }
 
-    private fun invalidateDeadService(expected: ITogiShellService) {
+    private fun invalidateDeadService(expected: IHoneShellService) {
         val oldLink = synchronized(bindLock) { clearServiceLocked(expected = expected).second }
         unlinkPair(oldLink)
     }
 
-    private fun unbindAndInvalidate(expected: ITogiShellService? = null, removeService: Boolean = false) {
+    private fun unbindAndInvalidate(expected: IHoneShellService? = null, removeService: Boolean = false) {
         val (shouldUnbind, oldLink) = synchronized(bindLock) {
             if (expected != null) {
                 clearServiceLocked(expected = expected)
@@ -143,7 +143,7 @@ object ShizukuBridge {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val alive = service != null && runCatching { service.pingBinder() }.getOrDefault(false)
             val iface = if (alive) {
-                runCatching { ITogiShellService.Stub.asInterface(service) }.getOrNull()
+                runCatching { IHoneShellService.Stub.asInterface(service) }.getOrNull()
             } else {
                 null
             }
@@ -319,7 +319,7 @@ object ShizukuBridge {
         return latch to gen
     }
 
-    private fun ensureService(waitMs: Long = 3_500L): ITogiShellService? {
+    private fun ensureService(waitMs: Long = 3_500L): IHoneShellService? {
         if (!refreshStatus().isReady) return null
         val current = serviceRef.get()
         if (current != null) {

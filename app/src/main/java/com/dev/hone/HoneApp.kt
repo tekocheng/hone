@@ -1,9 +1,9 @@
-package com.dev.togi
+package com.dev.hone
 
 import android.app.Application
-import com.dev.togi.data.shell.ShizukuBridge
+import com.dev.hone.data.shell.ShizukuBridge
 
-class TogiApp : Application() {
+class HoneApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ShizukuBridge.init(this)

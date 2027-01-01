@@ -1,6 +1,6 @@
-package com.dev.togi
+package com.dev.hone
 
-import com.dev.togi.data.updater.AppUpdater
+import com.dev.hone.data.updater.AppUpdater
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
@@ -25,11 +25,11 @@ class AppUpdaterTest {
 
     @Test
     fun streamAndVerifyApk_happyPathAndIndeterminateProgress() {
-        val dir = Files.createTempDirectory("togi-upd-ok").toFile()
+        val dir = Files.createTempDirectory("hone-upd-ok").toFile()
         try {
-            val payload = "hello-togi-apk-bytes".repeat(1200).toByteArray()
+            val payload = "hello-hone-apk-bytes".repeat(1200).toByteArray()
             val expected = sha256Hex(payload)
-            val part = File(dir, "togi-update-1.part")
+            val part = File(dir, "hone-update-1.part")
             val finalFile = File(dir, AppUpdater.APK_FILE_NAME)
             val progressEvents = mutableListOf<Int>()
 
@@ -55,10 +55,10 @@ class AppUpdaterTest {
 
     @Test
     fun streamAndVerifyApk_mismatchCapAndCancelPreservePriorApk() {
-        val dir = Files.createTempDirectory("togi-upd-fail").toFile()
+        val dir = Files.createTempDirectory("hone-upd-fail").toFile()
         try {
             val finalFile = File(dir, AppUpdater.APK_FILE_NAME).apply { writeText("previous-good-apk") }
-            val mismatchPart = File(dir, "togi-update-mismatch.part")
+            val mismatchPart = File(dir, "hone-update-mismatch.part")
             val badRes = AppUpdater.streamAndVerifyApk(
                 input = ByteArrayInputStream("corrupt".toByteArray()),
                 partFile = mismatchPart,
@@ -72,7 +72,7 @@ class AppUpdaterTest {
             assertFalse(mismatchPart.exists())
             assertEquals("previous-good-apk", finalFile.readText())
 
-            val declaredCapPart = File(dir, "togi-update-cap.part")
+            val declaredCapPart = File(dir, "hone-update-cap.part")
             val declaredCapRes = AppUpdater.streamAndVerifyApk(
                 input = ByteArrayInputStream(ByteArray(0)),
                 partFile = declaredCapPart,
@@ -95,7 +95,7 @@ class AppUpdaterTest {
                     return n
                 }
             }
-            val streamCapPart = File(dir, "togi-update-streamcap.part")
+            val streamCapPart = File(dir, "hone-update-streamcap.part")
             val streamCapRes = AppUpdater.streamAndVerifyApk(
                 input = streamingOverCap,
                 partFile = streamCapPart,
@@ -110,7 +110,7 @@ class AppUpdaterTest {
             assertFalse(streamCapPart.exists())
             assertEquals("previous-good-apk", finalFile.readText())
 
-            val cancelPart = File(dir, "togi-update-cancel.part")
+            val cancelPart = File(dir, "hone-update-cancel.part")
             var threwCancel = false
             try {
                 AppUpdater.streamAndVerifyApk(
@@ -135,9 +135,9 @@ class AppUpdaterTest {
 
     @Test
     fun cleanupStaleUpdatesDirRemovesPartsAndOptionalApk() {
-        val dir = Files.createTempDirectory("togi-upd-clean").toFile()
+        val dir = Files.createTempDirectory("hone-upd-clean").toFile()
         try {
-            val part = File(dir, "togi-update-123.part").apply { writeText("partial") }
+            val part = File(dir, "hone-update-123.part").apply { writeText("partial") }
             val apk = File(dir, AppUpdater.APK_FILE_NAME).apply { writeText("apk") }
             val unrelated = File(dir, "notes.txt").apply { writeText("keep") }
 

@@ -1,11 +1,11 @@
-package com.dev.togi.data.updater
+package com.dev.hone.data.updater
 
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import com.dev.togi.BuildConfig
+import com.dev.hone.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,7 +74,7 @@ data class AvailableUpdate(
 
 object AppUpdater {
     const val REPO_OWNER = "tekocheng"
-    const val REPO_NAME = "togi"
+    const val REPO_NAME = "hone"
     const val RELEASES_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=15"
     const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
     private const val MAX_REDIRECTS = 5
@@ -84,8 +84,8 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val UPDATES_SUBDIR = "updates"
-    internal const val APK_FILE_NAME = "togi-update.apk"
-    private const val PART_PREFIX = "togi-update-"
+    internal const val APK_FILE_NAME = "hone-update.apk"
+    private const val PART_PREFIX = "hone-update-"
     private const val PART_SUFFIX = ".part"
 
     private val VERSION_RE = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-ci\.(\d+)(?:\.[0-9A-Za-z-]+)?)?$""")
@@ -189,7 +189,7 @@ object AppUpdater {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", "Togi/${BuildConfig.VERSION_NAME}")
+                setRequestProperty("User-Agent", "Hone/${BuildConfig.VERSION_NAME}")
                 if (isApi) setRequestProperty("Accept", "application/vnd.github+json")
             }
             activeConnRef?.set(conn)

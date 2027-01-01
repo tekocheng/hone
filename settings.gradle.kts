@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Togi"
+rootProject.name = "Hone"
 include(":app")

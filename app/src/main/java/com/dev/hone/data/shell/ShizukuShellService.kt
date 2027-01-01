@@ -1,10 +1,10 @@
-package com.dev.togi.data.shell
+package com.dev.hone.data.shell
 
 import android.content.Context
 import android.os.Process as AndroidProcess
 import androidx.annotation.Keep
-import com.dev.togi.shizuku.IShellLineCallback
-import com.dev.togi.shizuku.ITogiShellService
+import com.dev.hone.shizuku.IShellLineCallback
+import com.dev.hone.shizuku.IHoneShellService
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -20,7 +20,7 @@ import kotlin.system.exitProcess
 @Keep
 class ShizukuShellService @JvmOverloads constructor(
     @Suppress("UNUSED_PARAMETER") context: Context? = null,
-) : ITogiShellService.Stub() {
+) : IHoneShellService.Stub() {
 
     private val streamSeq = AtomicInteger(0)
     private val activeStreams = ConcurrentHashMap<Int, java.lang.Process>()

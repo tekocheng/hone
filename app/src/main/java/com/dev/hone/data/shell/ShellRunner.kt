@@ -1,4 +1,4 @@
-package com.dev.togi.data.shell
+package com.dev.hone.data.shell
 
 import java.io.BufferedReader
 import java.io.File
@@ -22,7 +22,7 @@ enum class PrivilegeMode(val label: String) {
 }
 
 object ShellRunner {
-    private const val PID_MARKER_PREFIX = "__TOGI_SH_PID__="
+    private const val PID_MARKER_PREFIX = "__HONE_SH_PID__="
     private const val MAX_CAPTURE_CHARS = 524_288
     internal const val MAX_SINGLE_LINE_CHARS = 16_384
     private val WHITESPACE_RE = Regex("\\s+")
@@ -317,7 +317,7 @@ object ShellRunner {
             val writerThread = Thread {
                 runCatching {
                     proc.outputStream.bufferedWriter().use { w ->
-                        w.write("IFS= read -r _togi_st < /proc/\$\$/stat 2>/dev/null || _togi_st=''; echo \"$pidMarker\$\$:\${_togi_st##*) }\"")
+                        w.write("IFS= read -r _hone_st < /proc/\$\$/stat 2>/dev/null || _hone_st=''; echo \"$pidMarker\$\$:\${_hone_st##*) }\"")
                         w.newLine()
                         w.write(script)
                         w.newLine()

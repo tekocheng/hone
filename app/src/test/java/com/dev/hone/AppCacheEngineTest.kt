@@ -1,8 +1,8 @@
-package com.dev.togi
+package com.dev.hone
 
-import com.dev.togi.data.dexopt.AppCacheEngine
-import com.dev.togi.data.dexopt.AppCacheEntry
-import com.dev.togi.data.dexopt.AppCacheScanResult
+import com.dev.hone.data.dexopt.AppCacheEngine
+import com.dev.hone.data.dexopt.AppCacheEntry
+import com.dev.hone.data.dexopt.AppCacheScanResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -44,14 +44,14 @@ class AppCacheEngineTest {
                 "500\t/data/user/0/com.big.app/cache",
                 "100\t/data/user/0/com.big.app/code_cache",
                 "50\t/sdcard/Android/data/com.big.app/cache",
-                "999\t/data/user/0/com.dev.togi.debug/cache",
+                "999\t/data/user/0/com.dev.hone.debug/cache",
                 "42\t/data/user/0/com.google.android.as-pcc/cache",
                 "12\t/data/user/0/com.tiny.app/cache",
                 "999999999999999999\t/data/user/0/com.huge.app/cache",
                 "APPCACHE_DONE",
             ),
             rootScanned = true,
-            ownPackageName = "com.dev.togi.debug",
+            ownPackageName = "com.dev.hone.debug",
         )
         assertTrue(parsed.loaded)
         assertEquals(3, parsed.entries.size)
@@ -75,7 +75,7 @@ class AppCacheEngineTest {
 
         val rootNoCode = AppCacheEngine.buildClearAppCachesScript(
             hasRoot = true,
-            ownPackageName = "com.dev.togi",
+            ownPackageName = "com.dev.hone",
             includeCodeCache = false,
             targetPackages = null,
             excludedPackages = emptySet(),
@@ -90,7 +90,7 @@ class AppCacheEngineTest {
 
         val rootWithCodeAndExcl = AppCacheEngine.buildClearAppCachesScript(
             hasRoot = true,
-            ownPackageName = "com.dev.togi",
+            ownPackageName = "com.dev.hone",
             includeCodeCache = true,
             targetPackages = null,
             excludedPackages = setOf("com.keep.me"),
@@ -101,9 +101,9 @@ class AppCacheEngineTest {
 
         val selectedOnly = AppCacheEngine.buildClearAppCachesScript(
             hasRoot = true,
-            ownPackageName = "com.dev.togi",
+            ownPackageName = "com.dev.hone",
             includeCodeCache = true,
-            targetPackages = setOf("com.dev.togi", "com.keep.me", "com.target.app"),
+            targetPackages = setOf("com.dev.hone", "com.keep.me", "com.target.app"),
             excludedPackages = setOf("com.keep.me"),
         )
         assertTrue(selectedOnly.contains("TARGETS=\"com.target.app\""))
@@ -111,15 +111,15 @@ class AppCacheEngineTest {
 
         val emptySelected = AppCacheEngine.buildClearAppCachesScript(
             hasRoot = true,
-            ownPackageName = "com.dev.togi",
-            targetPackages = setOf("com.dev.togi"),
+            ownPackageName = "com.dev.hone",
+            targetPackages = setOf("com.dev.hone"),
         )
         assertTrue(emptySelected.contains("exit 2"))
     }
 
     @Test
     fun wipeDirShellBehaviorRemovesContentsAndBlocksSymlinks() {
-        val tmpRoot = Files.createTempDirectory("togi-wipe-test").toFile()
+        val tmpRoot = Files.createTempDirectory("hone-wipe-test").toFile()
         try {
             val realDir = File(tmpRoot, "cache").apply { mkdirs() }
             val nestedDir = File(realDir, "sub").apply { mkdirs() }
@@ -175,7 +175,7 @@ class AppCacheEngineTest {
             assertEquals("sh -n failed: $err", 0, syntax.waitFor())
         }
 
-        val tmpRoot = Files.createTempDirectory("togi-cache-e2e").toFile()
+        val tmpRoot = Files.createTempDirectory("hone-cache-e2e").toFile()
         try {
             val dataRoot = File(tmpRoot, "data_user_0").apply { mkdirs() }
             val extRoot = File(tmpRoot, "ext_data").apply { mkdirs() }
@@ -192,7 +192,7 @@ class AppCacheEngineTest {
                 .let { File(it, "ext.bin").writeBytes(ByteArray(8 * 1024) { 3 }) }
             val keptFile = File(dataRoot, "com.keep.me/cache").apply { mkdirs() }
                 .let { File(it, "stay.bin").apply { writeBytes(ByteArray(8 * 1024) { 4 }) } }
-            val ownFile = File(dataRoot, "com.dev.togi/cache").apply { mkdirs() }
+            val ownFile = File(dataRoot, "com.dev.hone/cache").apply { mkdirs() }
                 .let { File(it, "own.bin").apply { writeBytes(ByteArray(8 * 1024) { 5 }) } }
             val symPkg = File(dataRoot, "com.sym.app").apply { mkdirs() }
             Files.createSymbolicLink(File(symPkg, "cache").toPath(), outsideTarget.toPath())
@@ -213,7 +213,7 @@ class AppCacheEngineTest {
 
             val rawScript = AppCacheEngine.buildClearAppCachesScript(
                 hasRoot = true,
-                ownPackageName = "com.dev.togi",
+                ownPackageName = "com.dev.hone",
                 includeCodeCache = true,
                 excludedPackages = setOf("com.keep.me"),
             )
@@ -241,7 +241,7 @@ class AppCacheEngineTest {
 
             // Verify ADB mode ignores DATA_ROOT and does not count empty ext dirs.
             File(extRoot, "com.emptyext.app/cache").mkdirs()
-            val adbRaw = AppCacheEngine.buildClearAppCachesScript(hasRoot = false, ownPackageName = "com.dev.togi")
+            val adbRaw = AppCacheEngine.buildClearAppCachesScript(hasRoot = false, ownPackageName = "com.dev.hone")
             val adbScript = adbRaw
                 .replace("DATA_ROOT=\"/data/user/0\"", "DATA_ROOT=\"${dataRoot.absolutePath}\"")
                 .replace("EXT_ROOT=\"/sdcard/Android/data\"", "EXT_ROOT=\"${extRoot.absolutePath}\"")
@@ -266,7 +266,7 @@ class AppCacheEngineTest {
             File(extRoot, "com.full.app/cache/ext.bin").writeBytes(ByteArray(8 * 1024) { 3 })
             val globalRaw = AppCacheEngine.buildClearAppCachesScript(
                 hasRoot = true,
-                ownPackageName = "com.dev.togi",
+                ownPackageName = "com.dev.hone",
                 includeCodeCache = true,
             )
             val globalScript = globalRaw

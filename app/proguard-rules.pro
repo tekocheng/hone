@@ -1,4 +1,4 @@
--keep class com.dev.togi.data.shell.ShizukuShellService { *; }
--keep interface com.dev.togi.shizuku.** { *; }
--keep class com.dev.togi.shizuku.** { *; }
+-keep class com.dev.hone.data.shell.ShizukuShellService { *; }
+-keep interface com.dev.hone.shizuku.** { *; }
+-keep class com.dev.hone.shizuku.** { *; }
 -keepattributes *Annotation*,Signature

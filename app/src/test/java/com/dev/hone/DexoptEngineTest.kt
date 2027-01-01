@@ -1,15 +1,15 @@
-package com.dev.togi
+package com.dev.hone
 
-import com.dev.togi.data.dexopt.DexoptEngine
-import com.dev.togi.data.dexopt.DexoptMode
-import com.dev.togi.data.dexopt.DexoptTarget
-import com.dev.togi.data.shell.ShellRunner
-import com.dev.togi.data.shell.ShizukuBridge
-import com.dev.togi.data.updater.AppUpdater
-import com.dev.togi.data.updater.GitHubReleaseInfo
-import com.dev.togi.data.updater.ReleaseAsset
-import com.dev.togi.data.updater.UpdateChannel
-import com.dev.togi.service.DexoptNotificationFormatter
+import com.dev.hone.data.dexopt.DexoptEngine
+import com.dev.hone.data.dexopt.DexoptMode
+import com.dev.hone.data.dexopt.DexoptTarget
+import com.dev.hone.data.shell.ShellRunner
+import com.dev.hone.data.shell.ShizukuBridge
+import com.dev.hone.data.updater.AppUpdater
+import com.dev.hone.data.updater.GitHubReleaseInfo
+import com.dev.hone.data.updater.ReleaseAsset
+import com.dev.hone.data.updater.UpdateChannel
+import com.dev.hone.service.DexoptNotificationFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -106,7 +106,7 @@ class DexoptEngineTest {
             assertEquals("sh -n failed: $err", 0, syntax.waitFor())
         }
 
-        val tmpRoot = Files.createTempDirectory("togi-syscache-test").toFile()
+        val tmpRoot = Files.createTempDirectory("hone-syscache-test").toFile()
         try {
             val dalvikDir = File(tmpRoot, "dalvik").apply { mkdirs() }
             val dalvikArch = File(dalvikDir, "arm64").apply { mkdirs() }
@@ -177,7 +177,7 @@ class DexoptEngineTest {
         assertEquals("42", fields?.getOrNull(1))
         assertEquals("987654", fields?.getOrNull(19))
 
-        assertEquals("Togi · Speed Profile (50%)" to "5 / 10 · com.example.app", DexoptNotificationFormatter.formatProgress("Speed Profile", 5, 10, "com.example.app"))
+        assertEquals("Hone · Speed Profile (50%)" to "5 / 10 · com.example.app", DexoptNotificationFormatter.formatProgress("Speed Profile", 5, 10, "com.example.app"))
         assertTrue(DexoptNotificationFormatter.shouldEmitThrottledUpdate(0L, 100L, 1, 10))
         assertFalse(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 1, 10))
         assertTrue(DexoptNotificationFormatter.shouldEmitThrottledUpdate(100L, 200L, 10, 10))
@@ -200,29 +200,29 @@ class DexoptEngineTest {
     @Test
     fun updaterSelectsBestReleaseAndValidatesUrlsAndSha() {
         val sha = "B".repeat(64)
-        assertEquals("b".repeat(64), AppUpdater.parseSha256Hex("$sha  togi-release.apk\n"))
+        assertEquals("b".repeat(64), AppUpdater.parseSha256Hex("$sha  hone-release.apk\n"))
         assertNull(AppUpdater.parseSha256Hex("not-a-sha256"))
 
-        assertTrue(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/togi/releases?per_page=15", isApi = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/other/togi/releases", isApi = true))
-        assertTrue(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
+        assertTrue(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/hone/releases?per_page=15", isApi = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/other/hone/releases", isApi = true))
+        assertTrue(AppUpdater.isAllowedUrl("https://github.com/tekocheng/hone/releases/download/v1.0.2/hone.apk", isApi = false, initialHop = true))
         assertFalse(AppUpdater.isAllowedUrl("https://objects.githubusercontent.com/blob", isApi = false, initialHop = true))
         assertTrue(AppUpdater.isAllowedUrl("https://objects.githubusercontent.com/blob", isApi = false, initialHop = false))
-        assertFalse(AppUpdater.isAllowedUrl("http://github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://github.com:8443/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://user@github.com/tekocheng/togi/releases/download/v1.0.2/togi.apk", isApi = false, initialHop = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://evil.example/togi.apk", isApi = false, initialHop = false))
-        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/../../other/repo/releases/download/v1/evil.apk", isApi = false, initialHop = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/%2e%2e/other/repo/x.apk", isApi = false, initialHop = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/togi/../../other/repo/releases", isApi = true))
-        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/togi/releases/download/v1%2f..%2fevil.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("http://github.com/tekocheng/hone/releases/download/v1.0.2/hone.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com:8443/tekocheng/hone/releases/download/v1.0.2/hone.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://user@github.com/tekocheng/hone/releases/download/v1.0.2/hone.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://evil.example/hone.apk", isApi = false, initialHop = false))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/hone/releases/download/../../other/repo/releases/download/v1/evil.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/hone/releases/download/%2e%2e/other/repo/x.apk", isApi = false, initialHop = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://api.github.com/repos/tekocheng/hone/../../other/repo/releases", isApi = true))
+        assertFalse(AppUpdater.isAllowedUrl("https://github.com/tekocheng/hone/releases/download/v1%2f..%2fevil.apk", isApi = false, initialHop = true))
         assertTrue(AppUpdater.isAllowedUrl(AppUpdater.LATEST_RELEASE_API_URL, isApi = true))
 
-        fun rel(tag: String, prerelease: Boolean, draft: Boolean = false, withSha: Boolean = true, host: String = "github.com/tekocheng/togi/releases/download"): GitHubReleaseInfo {
-            val apkName = "togi-$tag-release.apk"
+        fun rel(tag: String, prerelease: Boolean, draft: Boolean = false, withSha: Boolean = true, host: String = "github.com/tekocheng/hone/releases/download"): GitHubReleaseInfo {
+            val apkName = "hone-$tag-release.apk"
             val assets = mutableListOf(ReleaseAsset(apkName, "https://$host/$tag/$apkName", 1024L))
             if (withSha) assets += ReleaseAsset("$apkName.sha256", "https://$host/$tag/$apkName.sha256", 80L)
-            return GitHubReleaseInfo(tag, "Togi $tag", "notes", prerelease, draft, assets)
+            return GitHubReleaseInfo(tag, "Hone $tag", "notes", prerelease, draft, assets)
         }
 
         val onlyCi = listOf(
