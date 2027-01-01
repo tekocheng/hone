@@ -19,7 +19,6 @@ object AppCacheEngine {
     private const val MAX_KB = Long.MAX_VALUE / 1024L
     private const val SENTINEL_DONE = "APPCACHE_DONE"
     private const val PREFIX_SUMMARY = "APPCACHE_SUMMARY|"
-    private const val VALID_PKG_GREP = "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"
 
     private fun sanitizeOwnPackage(raw: String): String {
         val clean = raw.trim()
@@ -187,75 +186,102 @@ object AppCacheEngine {
             targetPackages = targetPackages,
             excludedPackages = safeExcluded.toSet(),
         )
+        val validPkgGrep = DexoptEngine.VALID_PKG_RE.pattern
         val extRootInit = if (hasRoot) {
             """
+                DATA_ROOT="/data/user/0"
                 EXT_ROOT="/sdcard/Android/data"
                 if [ -d /data/media/0/Android/data ] && [ ! -L /data/media/0/Android/data ]; then
                   EXT_ROOT="/data/media/0/Android/data"
                 fi
             """.trimIndent()
         } else {
-            """EXT_ROOT="/sdcard/Android/data""""
+            """
+                DATA_ROOT="/data/user/0"
+                EXT_ROOT="/sdcard/Android/data"
+            """.trimIndent()
         }
+        val extTargetScan = """
+            if [ -d "${'$'}EXT_ROOT" ] && [ ! -L "${'$'}EXT_ROOT" ]; then
+              for d in "${'$'}EXT_ROOT"/*/cache; do
+                [ -d "${'$'}d" ] && [ ! -L "${'$'}d" ] || continue
+                pdir="${'$'}{d%/cache}"
+                [ -d "${'$'}pdir" ] && [ ! -L "${'$'}pdir" ] || continue
+                printf '%s\n' "${'$'}{pdir##*/}"
+              done
+            fi
+        """.trimIndent()
         val targetBuildBlock = if (safeTargets != null) {
             "TARGETS=\"${safeTargets.joinToString(" ")}\""
-        } else if (hasRoot) {
-            """
-                TARGETS="$(
-                  {
-                    for pkgdir in /data/user/0/*; do
-                      [ -d "${'$'}pkgdir" ] && [ ! -L "${'$'}pkgdir" ] || continue
-                      printf '%s\n' "${'$'}{pkgdir##*/}"
-                    done
-                    if [ -d "${'$'}EXT_ROOT" ] && [ ! -L "${'$'}EXT_ROOT" ]; then
-                      for d in "${'$'}EXT_ROOT"/*/cache; do
-                        [ -d "${'$'}d" ] && [ ! -L "${'$'}d" ] || continue
-                        pdir="${'$'}{d%/cache}"
-                        [ -d "${'$'}pdir" ] && [ ! -L "${'$'}pdir" ] || continue
-                        printf '%s\n' "${'$'}{pdir##*/}"
-                      done
-                    fi
-                  } | grep -E '$VALID_PKG_GREP' | sort -u
-                )"
-            """.trimIndent()
         } else {
+            val rootTargetScan = if (hasRoot) {
+                """
+                    if [ -d "${'$'}DATA_ROOT" ] && [ ! -L "${'$'}DATA_ROOT" ]; then
+                      for pkgdir in "${'$'}DATA_ROOT"/*; do
+                        [ -d "${'$'}pkgdir" ] && [ ! -L "${'$'}pkgdir" ] || continue
+                        printf '%s\n' "${'$'}{pkgdir##*/}"
+                      done
+                    fi
+                """.trimIndent()
+            } else {
+                ""
+            }
             """
                 TARGETS="$(
                   {
-                    if [ -d "${'$'}EXT_ROOT" ] && [ ! -L "${'$'}EXT_ROOT" ]; then
-                      for d in "${'$'}EXT_ROOT"/*/cache; do
-                        [ -d "${'$'}d" ] && [ ! -L "${'$'}d" ] || continue
-                        pdir="${'$'}{d%/cache}"
-                        [ -d "${'$'}pdir" ] && [ ! -L "${'$'}pdir" ] || continue
-                        printf '%s\n' "${'$'}{pdir##*/}"
-                      done
-                    fi
-                  } | grep -E '$VALID_PKG_GREP' | sort -u
+                    $rootTargetScan
+                    $extTargetScan
+                  } | grep -E '$validPkgGrep' | sort -u
                 )"
             """.trimIndent()
         }
         val subDirs = if (hasRoot && includeCodeCache) "cache code_cache" else "cache"
-        val preTrimMeasure = if (runGlobalTrim && hasRoot) {
+        val findSubFilter = if (hasRoot && includeCodeCache) """\( -name cache -o -name code_cache \)""" else "-name cache"
+        val measureBlock = if (safeTargets != null) {
+            val rootMeasure = if (hasRoot) {
+                """
+                    if [ -d "${'$'}DATA_ROOT/${'$'}_mp" ] && [ ! -L "${'$'}DATA_ROOT/${'$'}_mp" ]; then
+                      for _ms in $subDirs; do
+                        _md="${'$'}DATA_ROOT/${'$'}_mp/${'$'}_ms"
+                        if [ -d "${'$'}_md" ] && [ ! -L "${'$'}_md" ]; then
+                          du -sk "${'$'}_md" 2>/dev/null || true
+                        fi
+                      done
+                    fi
+                """.trimIndent()
+            } else {
+                ""
+            }
             """
-                for pkg in ${'$'}TARGETS; do
-                  is_excluded "${'$'}pkg" && continue
-                  pkgdir="/data/user/0/${'$'}pkg"
-                  if [ -d "${'$'}pkgdir" ] && [ ! -L "${'$'}pkgdir" ]; then
-                    for sub in $subDirs; do
-                      d="${'$'}pkgdir/${'$'}sub"
-                      if [ -d "${'$'}d" ] && [ ! -L "${'$'}d" ]; then
-                        BEFORE_KB="${'$'}((BEFORE_KB + $(dir_kb "${'$'}d")))"
-                      fi
-                    done
-                  fi
-                  ed="${'$'}EXT_ROOT/${'$'}pkg/cache"
-                  if [ -d "${'$'}ed" ] && [ ! -L "${'$'}ed" ] && [ ! -L "${'$'}EXT_ROOT/${'$'}pkg" ]; then
-                    BEFORE_KB="${'$'}((BEFORE_KB + $(dir_kb "${'$'}ed")))"
-                  fi
-                done
+                measure_cache_dirs() {
+                  for _mp in ${'$'}TARGETS; do
+                    is_excluded "${'$'}_mp" && continue
+                    $rootMeasure
+                    _me="${'$'}EXT_ROOT/${'$'}_mp/cache"
+                    if [ -d "${'$'}EXT_ROOT/${'$'}_mp" ] && [ ! -L "${'$'}EXT_ROOT/${'$'}_mp" ] && [ -d "${'$'}_me" ] && [ ! -L "${'$'}_me" ]; then
+                      du -sk "${'$'}_me" 2>/dev/null || true
+                    fi
+                  done
+                }
             """.trimIndent()
         } else {
-            ""
+            val rootMeasure = if (hasRoot) {
+                """
+                    if [ -d "${'$'}DATA_ROOT" ] && [ ! -L "${'$'}DATA_ROOT" ]; then
+                      find "${'$'}DATA_ROOT" -mindepth 2 -maxdepth 2 -type d $findSubFilter -exec du -sk {} + 2>/dev/null || true
+                    fi
+                """.trimIndent()
+            } else {
+                ""
+            }
+            """
+                measure_cache_dirs() {
+                  $rootMeasure
+                  if [ -d "${'$'}EXT_ROOT" ] && [ ! -L "${'$'}EXT_ROOT" ]; then
+                    find "${'$'}EXT_ROOT" -mindepth 2 -maxdepth 2 -type d -name cache -exec du -sk {} + 2>/dev/null || true
+                  fi
+                }
+            """.trimIndent()
         }
         val globalTrimBlock = if (runGlobalTrim) {
             """
@@ -276,84 +302,32 @@ object AppCacheEngine {
         }
         val cleanBody = if (hasRoot) {
             """
-                pkgdir="/data/user/0/${'$'}pkg"
+                pkgdir="${'$'}DATA_ROOT/${'$'}pkg"
                 if [ -d "${'$'}pkgdir" ] && [ ! -L "${'$'}pkgdir" ]; then
                   for sub in $subDirs; do
-                    d="${'$'}pkgdir/${'$'}sub"
-                    [ -e "${'$'}d" ] || continue
-                    bkb=0
-                    if [ "${'$'}MEASURE_PER_DIR" = "1" ]; then
-                      bkb="${'$'}(dir_kb "${'$'}d")"
-                      BEFORE_KB="${'$'}((BEFORE_KB + bkb))"
-                    fi
-                    wipe_dir "${'$'}d"
-                    wrc=${'$'}?
-                    if [ "${'$'}wrc" -eq 0 ]; then
-                      if [ "${'$'}MEASURE_PER_DIR" = "0" ] || [ "${'$'}bkb" -gt 4 ]; then app_hit=1; fi
-                    elif [ "${'$'}wrc" -eq 1 ]; then
-                      FAIL="${'$'}((FAIL + 1))"
-                    fi
-                    if [ -d "${'$'}d" ] && [ ! -L "${'$'}d" ]; then
-                      akb="${'$'}(dir_kb "${'$'}d")"
-                      AFTER_KB="${'$'}((AFTER_KB + akb))"
-                    fi
+                    clean_one_dir "${'$'}pkgdir/${'$'}sub"
                   done
                 fi
-                ed="${'$'}EXT_ROOT/${'$'}pkg/cache"
-                if [ -e "${'$'}ed" ] && [ ! -L "${'$'}EXT_ROOT/${'$'}pkg" ]; then
-                  bkb=0
-                  if [ "${'$'}MEASURE_PER_DIR" = "1" ]; then
-                    bkb="${'$'}(dir_kb "${'$'}ed")"
-                    BEFORE_KB="${'$'}((BEFORE_KB + bkb))"
-                  fi
-                  wipe_dir "${'$'}ed"
-                  wrc=${'$'}?
-                  if [ "${'$'}wrc" -eq 0 ]; then
-                    if [ "${'$'}MEASURE_PER_DIR" = "0" ] || [ "${'$'}bkb" -gt 4 ]; then app_hit=1; fi
-                  elif [ "${'$'}wrc" -eq 1 ]; then
-                    FAIL="${'$'}((FAIL + 1))"
-                  fi
-                  if [ -d "${'$'}ed" ] && [ ! -L "${'$'}ed" ]; then
-                    akb="${'$'}(dir_kb "${'$'}ed")"
-                    AFTER_KB="${'$'}((AFTER_KB + akb))"
-                  fi
+                if [ ! -L "${'$'}EXT_ROOT/${'$'}pkg" ]; then
+                  clean_one_dir "${'$'}EXT_ROOT/${'$'}pkg/cache"
                 fi
             """.trimIndent()
         } else {
             """
-                ed="${'$'}EXT_ROOT/${'$'}pkg/cache"
-                if [ -e "${'$'}ed" ] && [ ! -L "${'$'}EXT_ROOT/${'$'}pkg" ]; then
-                  bkb="${'$'}(dir_kb "${'$'}ed")"
-                  BEFORE_KB="${'$'}((BEFORE_KB + bkb))"
-                  wipe_dir "${'$'}ed"
-                  wrc=${'$'}?
-                  if [ "${'$'}wrc" -eq 0 ]; then
-                    if [ "${'$'}bkb" -gt 4 ]; then app_hit=1; fi
-                  elif [ "${'$'}wrc" -eq 1 ]; then
-                    FAIL="${'$'}((FAIL + 1))"
-                  fi
-                  if [ -d "${'$'}ed" ] && [ ! -L "${'$'}ed" ]; then
-                    akb="${'$'}(dir_kb "${'$'}ed")"
-                    AFTER_KB="${'$'}((AFTER_KB + akb))"
-                  fi
+                if [ ! -L "${'$'}EXT_ROOT/${'$'}pkg" ]; then
+                  clean_one_dir "${'$'}EXT_ROOT/${'$'}pkg/cache"
                 fi
             """.trimIndent()
         }
-        val measurePerDir = if (runGlobalTrim && hasRoot) "0" else "1"
         return """
             OWN=$qOwn
             EXCL=$qExcl
+            NL='
+            '
             is_excluded() {
               [ "${'$'}1" = "${'$'}OWN" ] && return 0
               case "${'$'}EXCL" in *"|${'$'}1|"*) return 0 ;; esac
               return 1
-            }
-            dir_kb() {
-              _du="${'$'}(du -sk "${'$'}1" 2>/dev/null)" || { echo 0; return 0; }
-              set -- ${'$'}_du
-              _k="${'$'}{1:-0}"
-              case "${'$'}_k" in ''|*[!0-9]*) _k=0 ;; esac
-              echo "${'$'}_k"
             }
             wipe_dir() {
               _d="${'$'}1"
@@ -367,20 +341,58 @@ object AppCacheEngine {
               find "${'$'}_d" -depth -mindepth 1 -type d -exec rmdir {} + 2>/dev/null || true
               return "${'$'}_ok"
             }
+            clean_one_dir() {
+              _cd="${'$'}1"
+              [ -e "${'$'}_cd" ] || [ -L "${'$'}_cd" ] || return 0
+              wipe_dir "${'$'}_cd"
+              _wrc=${'$'}?
+              if [ "${'$'}_wrc" -eq 0 ]; then
+                case "${'$'}NONEMPTY_LIST" in *"${'$'}{NL}${'$'}{_cd}${'$'}{NL}"*) app_hit=1 ;; esac
+              elif [ "${'$'}_wrc" -eq 1 ]; then
+                FAIL="${'$'}((FAIL + 1))"
+              fi
+            }
             $extRootInit
             $targetBuildBlock
+            $measureBlock
+            analyze_du() {
+              {
+                for _tp in ${'$'}TARGETS; do printf 'T:%s\n' "${'$'}_tp"; done
+                [ -n "${'$'}1" ] && printf '%s\n' "${'$'}1"
+              } | awk -v own="${'$'}OWN" -v excl="${'$'}EXCL" -v droot="${'$'}DATA_ROOT/" -v eroot="${'$'}EXT_ROOT/" '
+                /^T:/ { ok[substr(${'$'}0, 3)] = 1; next }
+                {
+                  tab = index(${'$'}0, "\t")
+                  if (tab <= 0) next
+                  kb = substr(${'$'}0, 1, tab - 1)
+                  if (kb !~ /^[0-9]+$/) next
+                  path = substr(${'$'}0, tab + 1)
+                  if (index(path, droot) == 1) rest = substr(path, length(droot) + 1)
+                  else if (index(path, eroot) == 1) rest = substr(path, length(eroot) + 1)
+                  else next
+                  slash = index(rest, "/")
+                  if (slash <= 0) next
+                  pkg = substr(rest, 1, slash - 1)
+                  if (pkg == own || !(pkg in ok) || index(excl, "|" pkg "|") > 0) next
+                  sum += kb
+                  if (kb + 0 > 4) print path
+                }
+                END { printf "SUM:%.0f\n", sum + 0 }
+              '
+            }
             total=0
             for pkg in ${'$'}TARGETS; do
               is_excluded "${'$'}pkg" && continue
               total="${'$'}((total + 1))"
             done
-            BEFORE_KB=0
-            AFTER_KB=0
             CLEANED=0
             FAIL=0
             GLOBAL_TRIM=0
-            MEASURE_PER_DIR=$measurePerDir
-            $preTrimMeasure
+            PRE_RAW="${'$'}(measure_cache_dirs)"
+            PRE_OUT="${'$'}(analyze_du "${'$'}PRE_RAW")"
+            BEFORE_KB="${'$'}(printf '%s\n' "${'$'}PRE_OUT" | sed -n 's/^SUM://p' | tail -n1)"
+            case "${'$'}BEFORE_KB" in ''|*[!0-9]*) BEFORE_KB=0 ;; esac
+            NONEMPTY_LIST="${'$'}{NL}${'$'}{PRE_OUT}${'$'}{NL}"
             $globalTrimBlock
             done_cnt=0
             echo "DEXOPT_PROGRESS|0|${'$'}total|starting"
@@ -393,6 +405,9 @@ object AppCacheEngine {
               done_cnt="${'$'}((done_cnt + 1))"
             done
             sync
+            POST_RAW="${'$'}(measure_cache_dirs)"
+            AFTER_KB="${'$'}(analyze_du "${'$'}POST_RAW" | sed -n 's/^SUM://p' | tail -n1)"
+            case "${'$'}AFTER_KB" in ''|*[!0-9]*) AFTER_KB=0 ;; esac
             FREED_KB="${'$'}((BEFORE_KB - AFTER_KB))"
             [ "${'$'}FREED_KB" -lt 0 ] && FREED_KB=0
             echo "DEXOPT_PROGRESS|${'$'}done_cnt|${'$'}total|done"

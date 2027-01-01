@@ -15,6 +15,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class DexoptEngineTest {
 
@@ -86,6 +88,55 @@ class DexoptEngineTest {
         assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_RESOURCE}' 0"))
         assertTrue(all.contains("'${DexoptEngine.CACHE_PATH_PACKAGE}' 0"))
         assertFalse(all.contains("rm -rf"))
+    }
+
+    @Test
+    fun dexoptAndSystemCacheScriptsPassSyntaxAndWipeTempDirs() {
+        val scripts = listOf(
+            DexoptEngine.buildDexoptScript(DexoptMode.SPEED_PROFILE, DexoptTarget.USER_APPS),
+            DexoptEngine.buildDexoptScript(DexoptMode.SPEED, DexoptTarget.ALL_APPS),
+            DexoptEngine.buildDexoptScript(DexoptMode.EVERYTHING, DexoptTarget.SINGLE_APP, "com.example.app"),
+            DexoptEngine.buildDexoptScript(DexoptMode.BG_JOB, DexoptTarget.ALL_APPS),
+            DexoptEngine.buildScanSystemCachesScript(),
+            DexoptEngine.buildSystemCachesWipeScript(dalvik = true, resource = true, packageCache = true),
+        )
+        for (s in scripts) {
+            val syntax = ProcessBuilder("sh", "-n", "-c", s).redirectErrorStream(true).start()
+            val err = syntax.inputStream.bufferedReader().readText()
+            assertEquals("sh -n failed: $err", 0, syntax.waitFor())
+        }
+
+        val tmpRoot = Files.createTempDirectory("togi-syscache-test").toFile()
+        try {
+            val dalvikDir = File(tmpRoot, "dalvik").apply { mkdirs() }
+            val dalvikArch = File(dalvikDir, "arm64").apply { mkdirs() }
+            val dalvikFile = File(dalvikArch, "boot.art").apply { writeText("art") }
+            val resourceDir = File(tmpRoot, "resource").apply { mkdirs() }
+            val resourceSub = File(resourceDir, "sub").apply { mkdirs() }
+            File(resourceSub, "overlay.frro").writeText("rro")
+            val outsideTarget = File(tmpRoot, "outside").apply { mkdirs() }
+            val outsideFile = File(outsideTarget, "keep.txt").apply { writeText("keep") }
+            val pkgLink = File(tmpRoot, "pkg_link").toPath()
+            Files.createSymbolicLink(pkgLink, outsideTarget.toPath())
+            Files.createSymbolicLink(File(dalvikArch, "bad.link").toPath(), outsideFile.toPath())
+
+            val testScript = DexoptEngine.buildSystemCachesWipeScript(dalvik = true, resource = true, packageCache = true)
+                .replace(DexoptEngine.CACHE_PATH_DALVIK, dalvikDir.absolutePath)
+                .replace(DexoptEngine.CACHE_PATH_RESOURCE, resourceDir.absolutePath)
+                .replace(DexoptEngine.CACHE_PATH_PACKAGE, pkgLink.toFile().absolutePath)
+                .replace("sync\n", "")
+            val proc = ProcessBuilder("sh", "-c", testScript).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("Expected rc=1 due to blocked symlink, got output:\n$out", 1, proc.waitFor())
+            assertTrue("Expected CACHE_WIPED|1 in:\n$out", out.contains("CACHE_WIPED|1"))
+            assertTrue("Expected dalvik arch subdir preserved", dalvikArch.isDirectory)
+            assertFalse(dalvikFile.exists())
+            assertTrue("Expected resource root preserved", resourceDir.isDirectory)
+            assertFalse("Expected resource subdir removed (keep_subdirs=0)", resourceSub.exists())
+            assertTrue(outsideFile.isFile)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
     }
 
     @Test

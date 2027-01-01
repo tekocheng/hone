@@ -95,6 +95,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     private val updateCheckGen = AtomicLong(0L)
     private val updateDownloadGen = AtomicLong(0L)
     private val downloadCancelled = AtomicBoolean(false)
+    private val activeCheckConnRef = AtomicReference<HttpURLConnection?>(null)
     private val activeUpdateConnRef = AtomicReference<HttpURLConnection?>(null)
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
@@ -121,6 +122,9 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         DexoptForegroundService.ensureChannels(application)
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdater.cleanupStaleUpdates(application, deleteVerifiedApk = false)
+        }
         viewModelScope.launch {
             DexoptForegroundService.runtimeState.collect { rt ->
                 val showReboot = rt.wipeSuccessSeq > lastHandledWipeSeq
@@ -151,6 +155,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         ShizukuBridge.setOnStateChangedListener(null)
         accessJobRef.getAndSet(null)?.cancel()
+        AppUpdater.disconnectActive(activeCheckConnRef)
         updateCheckJob?.cancel()
         downloadCancelled.set(true)
         AppUpdater.disconnectActive(activeUpdateConnRef)
@@ -204,6 +209,7 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkForUpdates(silent: Boolean) {
         val gen = updateCheckGen.incrementAndGet()
+        AppUpdater.disconnectActive(activeCheckConnRef)
         updateCheckJob?.cancel()
         val channel = _state.value.updateChannel
         if (!silent) {
@@ -217,11 +223,20 @@ class TogiViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         updateCheckJob = viewModelScope.launch {
-            val result = AppUpdater.checkForUpdate(channel)
+            val result = AppUpdater.checkForUpdate(
+                channel = channel,
+                activeConnRef = activeCheckConnRef,
+                isCancelled = { updateCheckGen.get() != gen },
+            )
             if (updateCheckGen.get() != gen) return@launch
             result.onSuccess { update ->
+                if (update == null && !_state.value.downloadingUpdate) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        AppUpdater.cleanupStaleUpdates(getApplication(), deleteVerifiedApk = true)
+                    }
+                }
                 _state.update {
-                    val staleApk = if (update?.tagName == it.availableUpdate?.tagName) it.verifiedUpdateApk else null
+                    val staleApk = if (update != null && update.tagName == it.availableUpdate?.tagName) it.verifiedUpdateApk else null
                     it.copy(
                         checkingUpdate = false,
                         availableUpdate = update,

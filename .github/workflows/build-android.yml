@@ -169,11 +169,23 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" "${FLAGS[@]}"
           fi
-          ci_tag_re='^v[0-9]+\.[0-9]+\.[0-9]+-(ci|canary)([.-]|$)'
+          ci_tag_re='^v([0-9]+)\.([0-9]+)\.([0-9]+)-(ci|canary)([.-]([0-9]+))?([.-].*)?$'
+          is_older_ci_tag() {
+            local old="$1" cur="$2"
+            local omaj omin opat obld cmaj cmin cpat cbld
+            [[ "$old" =~ $ci_tag_re ]] || return 1
+            omaj="${BASH_REMATCH[1]}"; omin="${BASH_REMATCH[2]}"; opat="${BASH_REMATCH[3]}"; obld="${BASH_REMATCH[6]:-0}"
+            [[ "$cur" =~ $ci_tag_re ]] || return 1
+            cmaj="${BASH_REMATCH[1]}"; cmin="${BASH_REMATCH[2]}"; cpat="${BASH_REMATCH[3]}"; cbld="${BASH_REMATCH[6]:-0}"
+            if (( 10#$omaj != 10#$cmaj )); then (( 10#$omaj < 10#$cmaj )); return; fi
+            if (( 10#$omin != 10#$cmin )); then (( 10#$omin < 10#$cmin )); return; fi
+            if (( 10#$opat != 10#$cpat )); then (( 10#$opat < 10#$cpat )); return; fi
+            (( 10#$obld < 10#$cbld ))
+          }
           if [[ "$IS_PRERELEASE" == "true" && "$RELEASE_TAG" =~ $ci_tag_re ]]; then
-            # Prune older CI/canary prereleases only after the new release and assets succeed.
+            # Prune only strictly older CI/canary prereleases so rerunning an old run cannot delete a newer one.
             gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.prerelease == true) | .tag_name' | while IFS= read -r old_tag; do
-              if [[ -n "$old_tag" && "$old_tag" != "$RELEASE_TAG" && "$old_tag" =~ $ci_tag_re ]]; then
+              if [[ -n "$old_tag" && "$old_tag" != "$RELEASE_TAG" ]] && is_older_ci_tag "$old_tag" "$RELEASE_TAG"; then
                 gh release delete "$old_tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
               fi
             done

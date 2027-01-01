@@ -1,7 +1,6 @@
 package com.dev.togi.service
 
 import android.Manifest
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -385,12 +384,8 @@ class DexoptForegroundService : Service() {
         } catch (_: SecurityException) {
             stopSelf(startId)
             false
-        } catch (e: IllegalStateException) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
-                stopSelf(startId)
-            } else {
-                stopSelf(startId)
-            }
+        } catch (_: IllegalStateException) {
+            stopSelf(startId)
             false
         } catch (_: Throwable) {
             stopSelf(startId)

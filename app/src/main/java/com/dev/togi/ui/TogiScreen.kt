@@ -82,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -91,8 +92,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dev.togi.BuildConfig
+import com.dev.togi.R
 import com.dev.togi.data.dexopt.AppCacheConfirmMode
 import com.dev.togi.data.dexopt.AppCacheEngine
 import com.dev.togi.data.dexopt.DexoptEngine
@@ -256,7 +257,7 @@ private fun TogiSetupWizard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "研ぎ  Togi",
+                        text = "Togi",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -304,11 +305,11 @@ private fun TogiSetupWizard(
                                 modifier = Modifier.size(64.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "研",
-                                        fontSize = 30.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_notification),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(34.dp),
                                     )
                                 }
                             }
@@ -630,11 +631,11 @@ private fun TogiMainScreen(
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "研",
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            Icon(
+                                painter = painterResource(R.drawable.ic_notification),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -1160,632 +1161,753 @@ private fun TogiMainScreen(
     }
 
     if (state.showPackagePicker) {
-        AlertDialog(
-            onDismissRequest = onDismissPackagePicker,
-            title = { Text("Choose package (${filteredPackages.size})") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = state.packageQuery,
-                        onValueChange = onQueryChange,
-                        label = { Text("Filter package name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    when {
-                        state.loadingPackages -> Text("Reading installed user packages...", style = MaterialTheme.typography.bodySmall)
-                        state.packagesError.isNotBlank() -> Text(state.packagesError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        filteredPackages.isEmpty() -> Text("No packages match that filter.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else -> LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp),
-                        ) {
-                            items(filteredPackages, key = { it }) { pkg ->
-                                val selected = pkg == state.selectedPackage
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(role = Role.Button) { onSelectPackage(pkg) }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = pkg,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = onReloadPackages, enabled = !state.loadingPackages) {
-                    Text("Reload")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissPackagePicker) {
-                    Text("Close")
-                }
-            },
+        PackagePickerDialog(
+            filteredPackages = filteredPackages,
+            query = state.packageQuery,
+            selectedPackage = state.selectedPackage,
+            loadingPackages = state.loadingPackages,
+            packagesError = state.packagesError,
+            onQueryChange = onQueryChange,
+            onSelectPackage = onSelectPackage,
+            onReloadPackages = onReloadPackages,
+            onDismiss = onDismissPackagePicker,
         )
     }
 
     if (state.showCacheDialog) {
-        var cleanDalvik by rememberSaveable { mutableStateOf(true) }
-        var cleanResource by rememberSaveable { mutableStateOf(false) }
-        var cleanPackage by rememberSaveable { mutableStateOf(false) }
-        var showAdvanced by rememberSaveable { mutableStateOf(false) }
-        val caches = state.cacheStats
-        fun detailSize(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
-            state.loadingCaches -> "Scanning..."
-            !caches.loaded -> "Unknown size"
-            !stat.exists -> "Not present"
-            !stat.readable -> "Unreadable"
-            else -> DexoptEngine.formatBytes(stat.bytes)
-        }
-        AlertDialog(
-            onDismissRequest = onDismissCacheDialog,
-            title = { Text("Clean System Caches") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "Only files inside each folder are removed so directory permissions and SELinux contexts stay intact. Reboot afterward so Android rebuilds these caches.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    CacheTargetCheckboxRow(
-                        title = "Dalvik / ART Cache",
-                        path = "${DexoptEngine.CACHE_PATH_DALVIK}/",
-                        detail = detailSize(caches.dalvik),
-                        checked = cleanDalvik,
-                        onCheckedChange = { cleanDalvik = it },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .semantics { stateDescription = if (showAdvanced) "Expanded" else "Collapsed" }
-                            .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Advanced Options (Resource & Package)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = showAdvanced) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CacheTargetCheckboxRow(
-                                title = "Resource Cache",
-                                path = "${DexoptEngine.CACHE_PATH_RESOURCE}/",
-                                detail = "RRO overlays & theme cache, ${detailSize(caches.resource)}",
-                                checked = cleanResource,
-                                onCheckedChange = { cleanResource = it },
-                            )
-                            CacheTargetCheckboxRow(
-                                title = "Package Cache",
-                                path = "${DexoptEngine.CACHE_PATH_PACKAGE}/",
-                                detail = "Parsed APK manifest cache, ${detailSize(caches.packageCache)}",
-                                checked = cleanPackage,
-                                onCheckedChange = { cleanPackage = it },
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { onConfirmWipeCaches(cleanDalvik, cleanResource, cleanPackage) },
-                    enabled = cleanDalvik || cleanResource || cleanPackage,
-                ) {
-                    Text("Wipe Selected")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissCacheDialog) {
-                    Text("Cancel")
-                }
-            },
+        SystemCacheDialog(
+            cacheStats = state.cacheStats,
+            loadingCaches = state.loadingCaches,
+            onConfirm = onConfirmWipeCaches,
+            onDismiss = onDismissCacheDialog,
         )
     }
 
     if (state.showAppCacheDialog) {
-        val scan = state.appCacheScan
-        val query = state.appCacheQuery.trim().lowercase()
-        val filteredEntries = remember(scan.entries, query) {
-            if (query.isEmpty()) scan.entries else scan.entries.filter { it.packageName.lowercase().contains(query) }
-        }
-        val globalTrimWillRun = AppCacheEngine.shouldRunGlobalTrim(
-            hasRoot = state.privilege.hasRoot,
-            includeCodeCache = state.includeCodeCache,
-            targetPackages = if (state.selectedCachePackages.isNotEmpty()) state.selectedCachePackages else null,
-            excludedPackages = state.excludedCachePackages,
-        )
-        AlertDialog(
-            onDismissRequest = onDismissAppCacheDialog,
-            title = { Text("App Caches (${filteredEntries.size})") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = state.appCacheQuery,
-                        onValueChange = onAppCacheQueryChange,
-                        label = { Text("Filter package name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val codeEnabled = state.privilege.hasRoot
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .toggleable(
-                                value = codeEnabled && state.includeCodeCache,
-                                enabled = codeEnabled,
-                                role = Role.Switch,
-                                onValueChange = onSetIncludeCodeCache,
-                            )
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "Include code_cache",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = if (codeEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                            )
-                            Text(
-                                text = if (codeEnabled) {
-                                    "Clears shader and WebView compiled cache (rebuilt on next open)."
-                                } else {
-                                    "Root required to inspect or preserve code_cache."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (codeEnabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                            )
-                        }
-                        Switch(checked = codeEnabled && state.includeCodeCache, enabled = codeEnabled, onCheckedChange = null)
-                    }
-                    if (!globalTrimWillRun) {
-                        val reason = when {
-                            state.selectedCachePackages.isNotEmpty() -> "selected apps only"
-                            state.excludedCachePackages.isNotEmpty() -> "${state.excludedCachePackages.size} excluded app(s)"
-                            else -> "code_cache is off"
-                        }
-                        Text(
-                            text = "Global pm trim-caches will be skipped ($reason).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (state.selectedCachePackages.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${state.selectedCachePackages.size} selected",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            TextButton(onClick = onClearCacheSelection) { Text("Clear selection") }
-                        }
-                    }
-                    when {
-                        state.scanningAppCaches -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text("Scanning app cache directories...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        scan.error.isNotBlank() -> Text(scan.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        !scan.loaded -> Text("Tap Rescan to inspect app cache sizes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        filteredEntries.isEmpty() -> Text(
-                            text = if (scan.entries.isEmpty()) "No app caches above 16 KiB found." else "No packages match that filter.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        else -> LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp),
-                        ) {
-                            items(filteredEntries, key = { it.packageName }) { entry ->
-                                val isExcluded = entry.packageName in state.excludedCachePackages
-                                val isSelected = entry.packageName in state.selectedCachePackages
-                                val breakdown = buildList {
-                                    if (scan.rootScanned) {
-                                        add("Int ${DexoptEngine.formatBytes(entry.internalCacheBytes)}")
-                                        if (entry.codeCacheBytes > 0L) {
-                                            add("Code ${DexoptEngine.formatBytes(entry.codeCacheBytes)}")
-                                        }
-                                    }
-                                    if (entry.externalCacheBytes > 0L || !scan.rootScanned) {
-                                        add("Ext ${DexoptEngine.formatBytes(entry.externalCacheBytes)}")
-                                    }
-                                }.joinToString(" · ")
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = !isExcluded, role = Role.Checkbox) {
-                                            onToggleCacheSelection(entry.packageName)
-                                        }
-                                        .padding(horizontal = 2.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Checkbox(
-                                        checked = isSelected,
-                                        enabled = !isExcluded,
-                                        onCheckedChange = null,
-                                    )
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(
-                                            text = entry.packageName,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = if (isExcluded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                        )
-                                        Text(
-                                            text = if (isExcluded) "Excluded · $breakdown" else breakdown,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { onToggleExcludeCachePkg(entry.packageName) },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) {
-                                        Text(if (isExcluded) "Kept" else "Keep")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (state.selectedCachePackages.isNotEmpty()) {
-                    Button(
-                        onClick = onRequestCleanSelectedAppCaches,
-                        enabled = !state.runtime.isRunning,
-                    ) {
-                        Text("Clean Selected (${state.selectedCachePackages.size})")
-                    }
-                } else {
-                    Button(
-                        onClick = onRequestCleanAllAppCaches,
-                        enabled = !state.runtime.isRunning,
-                    ) {
-                        Text("Clean All")
-                    }
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = onRefreshAppCaches,
-                        enabled = !state.scanningAppCaches && !state.runtime.isRunning,
-                    ) {
-                        Text("Rescan")
-                    }
-                    TextButton(onClick = onDismissAppCacheDialog) {
-                        Text("Close")
-                    }
-                }
-            },
+        AppCacheManagerDialog(
+            state = state,
+            onAppCacheQueryChange = onAppCacheQueryChange,
+            onSetIncludeCodeCache = onSetIncludeCodeCache,
+            onToggleCacheSelection = onToggleCacheSelection,
+            onClearCacheSelection = onClearCacheSelection,
+            onToggleExcludeCachePkg = onToggleExcludeCachePkg,
+            onRefreshAppCaches = onRefreshAppCaches,
+            onRequestCleanAllAppCaches = onRequestCleanAllAppCaches,
+            onRequestCleanSelectedAppCaches = onRequestCleanSelectedAppCaches,
+            onDismiss = onDismissAppCacheDialog,
         )
     }
 
     state.pendingAppCacheConfirm?.let { mode ->
-        val selectedSet = if (mode == AppCacheConfirmMode.SELECTED) state.selectedCachePackages else null
-        val runGlobalTrim = AppCacheEngine.shouldRunGlobalTrim(
-            hasRoot = state.privilege.hasRoot,
-            includeCodeCache = state.includeCodeCache,
-            targetPackages = selectedSet,
-            excludedPackages = state.excludedCachePackages,
-        )
-        val scopeText = if (mode == AppCacheConfirmMode.SELECTED) {
-            "Clean cache contents for ${state.selectedCachePackages.size} selected app(s)."
-        } else if (state.excludedCachePackages.isNotEmpty()) {
-            "Clean cache contents for all apps except ${state.excludedCachePackages.size} excluded app(s)."
-        } else {
-            "Clean cache contents for all apps."
-        }
-        val trimNote = if (runGlobalTrim) {
-            "Android pm trim-caches will run first."
-        } else {
-            "Global pm trim-caches will be skipped."
-        }
-        val codeNote = if (state.privilege.hasRoot) {
-            if (state.includeCodeCache) "code_cache is included." else "code_cache is preserved."
-        } else {
-            "Internal /data/user/0 cache requires Root."
-        }
-        AlertDialog(
-            onDismissRequest = onDismissAppCacheConfirm,
-            title = { Text(if (mode == AppCacheConfirmMode.SELECTED) "Clean Selected App Caches?" else "Clean All App Caches?") },
-            text = {
-                Text(
-                    text = "$scopeText $codeNote $trimNote User data, databases, shared_prefs, and logins are never touched. No reboot is required.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                Button(onClick = onConfirmCleanAppCaches) {
-                    Text("Clean Now")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissAppCacheConfirm) {
-                    Text("Cancel")
-                }
-            },
+        AppCacheConfirmDialog(
+            mode = mode,
+            state = state,
+            onConfirm = onConfirmCleanAppCaches,
+            onDismiss = onDismissAppCacheConfirm,
         )
     }
 
     if (state.showPostWipeRebootDialog) {
-        AlertDialog(
-            onDismissRequest = onDismissRebootDialog,
-            title = { Text("Reboot Recommended") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.postWipeSummary.isNotBlank()) {
-                        Text(
-                            text = state.postWipeSummary,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Text(
-                        text = "Android rebuilds Dalvik/ART, overlay, and package caches on boot. Continuing without rebooting may cause temporary app lag or resource glitches. First boot after wipe takes 1-3 minutes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = onConfirmReboot, enabled = !state.isRebooting) {
-                    Text(if (state.isRebooting) "Rebooting..." else "Reboot Now")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissRebootDialog) {
-                    Text("Reboot Later")
-                }
-            },
+        PostWipeRebootDialog(
+            summary = state.postWipeSummary,
+            isRebooting = state.isRebooting,
+            onConfirm = onConfirmReboot,
+            onDismiss = onDismissRebootDialog,
         )
     }
 
     if (state.showUpdateDialog) {
-        val update = state.availableUpdate
-        val hasVerifiedApk = state.verifiedUpdateApk != null && !state.downloadingUpdate
-        AlertDialog(
-            onDismissRequest = onDismissUpdateDialog,
-            title = { Text("App Updates") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Installed: v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Release channel", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            UpdateChannel.entries.forEach { ch ->
-                                val selected = state.updateChannel == ch
-                                if (selected) {
-                                    Button(
-                                        onClick = { onSelectUpdateChannel(ch) },
-                                        enabled = !state.downloadingUpdate,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp),
-                                    ) {
-                                        Text(ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = { onSelectUpdateChannel(ch) },
-                                        enabled = !state.downloadingUpdate,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp),
-                                    ) {
-                                        Text(ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
-                        Text(
-                            text = if (state.updateChannel == UpdateChannel.STABLE) {
-                                "Offers tagged Stable releases only."
-                            } else {
-                                "Offers CI pre-releases and newer Stable releases."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .toggleable(
-                                value = state.autoCheckUpdates,
-                                role = Role.Switch,
-                                onValueChange = onSetAutoCheckUpdates,
-                            )
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Check automatically on launch", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("Checks GitHub Releases silently in the background.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = state.autoCheckUpdates, onCheckedChange = null)
-                    }
-                    if (state.checkingUpdate) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text(
-                                text = "Checking GitHub Releases...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (state.updateError.isNotBlank()) {
-                        Text(
-                            text = state.updateError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (update != null) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = update.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "${update.tagName} (${if (update.isPrerelease) "CI pre-release" else "Stable"})",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (update.notes.isNotBlank()) {
-                                    Text(
-                                        text = update.notes,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 120.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                    )
-                                }
-                                if (state.downloadingUpdate) {
-                                    if (state.downloadProgress < 0) {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                        Text(
-                                            text = "Downloading and verifying SHA-256...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    } else {
-                                        LinearProgressIndicator(
-                                            progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        Text(
-                                            text = "Downloading and verifying SHA-256 (${state.downloadProgress}%)...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                } else if (hasVerifiedApk && !state.canInstallPackages) {
-                                    Text(
-                                        text = "Allow Togi to install unknown apps in Android settings before installing.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                        if (!state.downloadingUpdate) {
-                            TextButton(
-                                onClick = onCheckForUpdates,
-                                enabled = !state.checkingUpdate,
-                            ) {
-                                Text("Check Again")
-                            }
-                        }
-                    }
-                    if (state.updateStatus.isNotBlank() && !state.downloadingUpdate) {
-                        Text(
-                            text = state.updateStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                when {
-                    state.downloadingUpdate -> TextButton(onClick = onCancelUpdateDownload) {
-                        Text("Cancel Download")
-                    }
-                    hasVerifiedApk && !state.canInstallPackages -> Button(onClick = onGrantInstallPermission) {
-                        Text("Allow Install")
-                    }
-                    hasVerifiedApk -> Button(onClick = onInstallVerifiedUpdate) {
-                        Text("Install Update")
-                    }
-                    update != null -> Button(onClick = onDownloadUpdate) {
-                        Text("Download & Verify")
-                    }
-                    else -> Button(
-                        onClick = onCheckForUpdates,
-                        enabled = !state.checkingUpdate,
-                    ) {
-                        Text("Check Now")
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissUpdateDialog) {
-                    Text(if (state.downloadingUpdate) "Hide" else "Close")
-                }
-            },
+        UpdateDialog(
+            state = state,
+            onSelectUpdateChannel = onSelectUpdateChannel,
+            onSetAutoCheckUpdates = onSetAutoCheckUpdates,
+            onCheckForUpdates = onCheckForUpdates,
+            onDownloadUpdate = onDownloadUpdate,
+            onCancelUpdateDownload = onCancelUpdateDownload,
+            onGrantInstallPermission = onGrantInstallPermission,
+            onInstallVerifiedUpdate = onInstallVerifiedUpdate,
+            onDismiss = onDismissUpdateDialog,
         )
     }
+}
+
+@Composable
+private fun PackagePickerDialog(
+    filteredPackages: List<String>,
+    query: String,
+    selectedPackage: String,
+    loadingPackages: Boolean,
+    packagesError: String,
+    onQueryChange: (String) -> Unit,
+    onSelectPackage: (String) -> Unit,
+    onReloadPackages: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose package (${filteredPackages.size})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    label = { Text("Filter package name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                when {
+                    loadingPackages -> Text("Reading installed user packages...", style = MaterialTheme.typography.bodySmall)
+                    packagesError.isNotBlank() -> Text(packagesError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    filteredPackages.isEmpty() -> Text("No packages match that filter.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                    ) {
+                        items(filteredPackages, key = { it }) { pkg ->
+                            val selected = pkg == selectedPackage
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) { onSelectPackage(pkg) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = pkg,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onReloadPackages, enabled = !loadingPackages) {
+                Text("Reload")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun SystemCacheDialog(
+    cacheStats: com.dev.togi.data.dexopt.SystemCacheStats,
+    loadingCaches: Boolean,
+    onConfirm: (Boolean, Boolean, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var cleanDalvik by rememberSaveable { mutableStateOf(true) }
+    var cleanResource by rememberSaveable { mutableStateOf(false) }
+    var cleanPackage by rememberSaveable { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    fun detailSize(stat: com.dev.togi.data.dexopt.CacheDirStats): String = when {
+        loadingCaches -> "Scanning..."
+        !cacheStats.loaded -> "Unknown size"
+        !stat.exists -> "Not present"
+        !stat.readable -> "Unreadable"
+        else -> DexoptEngine.formatBytes(stat.bytes)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Clean System Caches") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Only files inside each folder are removed so directory permissions and SELinux contexts stay intact. Reboot afterward so Android rebuilds these caches.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CacheTargetCheckboxRow(
+                    title = "Dalvik / ART Cache",
+                    path = "${DexoptEngine.CACHE_PATH_DALVIK}/",
+                    detail = detailSize(cacheStats.dalvik),
+                    checked = cleanDalvik,
+                    onCheckedChange = { cleanDalvik = it },
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .semantics { stateDescription = if (showAdvanced) "Expanded" else "Collapsed" }
+                        .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Advanced Options (Resource & Package)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CacheTargetCheckboxRow(
+                            title = "Resource Cache",
+                            path = "${DexoptEngine.CACHE_PATH_RESOURCE}/",
+                            detail = "RRO overlays & theme cache, ${detailSize(cacheStats.resource)}",
+                            checked = cleanResource,
+                            onCheckedChange = { cleanResource = it },
+                        )
+                        CacheTargetCheckboxRow(
+                            title = "Package Cache",
+                            path = "${DexoptEngine.CACHE_PATH_PACKAGE}/",
+                            detail = "Parsed APK manifest cache, ${detailSize(cacheStats.packageCache)}",
+                            checked = cleanPackage,
+                            onCheckedChange = { cleanPackage = it },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(cleanDalvik, cleanResource, cleanPackage) },
+                enabled = cleanDalvik || cleanResource || cleanPackage,
+            ) {
+                Text("Wipe Selected")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun AppCacheManagerDialog(
+    state: TogiUiState,
+    onAppCacheQueryChange: (String) -> Unit,
+    onSetIncludeCodeCache: (Boolean) -> Unit,
+    onToggleCacheSelection: (String) -> Unit,
+    onClearCacheSelection: () -> Unit,
+    onToggleExcludeCachePkg: (String) -> Unit,
+    onRefreshAppCaches: () -> Unit,
+    onRequestCleanAllAppCaches: () -> Unit,
+    onRequestCleanSelectedAppCaches: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scan = state.appCacheScan
+    val query = state.appCacheQuery.trim().lowercase()
+    val filteredEntries = remember(scan.entries, query) {
+        if (query.isEmpty()) scan.entries else scan.entries.filter { it.packageName.lowercase().contains(query) }
+    }
+    val globalTrimWillRun = AppCacheEngine.shouldRunGlobalTrim(
+        hasRoot = state.privilege.hasRoot,
+        includeCodeCache = state.includeCodeCache,
+        targetPackages = if (state.selectedCachePackages.isNotEmpty()) state.selectedCachePackages else null,
+        excludedPackages = state.excludedCachePackages,
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("App Caches (${filteredEntries.size})") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = state.appCacheQuery,
+                    onValueChange = onAppCacheQueryChange,
+                    label = { Text("Filter package name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val codeEnabled = state.privilege.hasRoot
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = codeEnabled && state.includeCodeCache,
+                            enabled = codeEnabled,
+                            role = Role.Switch,
+                            onValueChange = onSetIncludeCodeCache,
+                        )
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "Include code_cache",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (codeEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        )
+                        Text(
+                            text = if (codeEnabled) {
+                                "Clears shader and WebView compiled cache (rebuilt on next open)."
+                            } else {
+                                "Root required to inspect or preserve code_cache."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (codeEnabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        )
+                    }
+                    Switch(checked = codeEnabled && state.includeCodeCache, enabled = codeEnabled, onCheckedChange = null)
+                }
+                if (!globalTrimWillRun) {
+                    val reason = when {
+                        state.selectedCachePackages.isNotEmpty() -> "selected apps only"
+                        state.excludedCachePackages.isNotEmpty() -> "${state.excludedCachePackages.size} excluded app(s)"
+                        else -> "code_cache is off"
+                    }
+                    Text(
+                        text = "Global pm trim-caches will be skipped ($reason).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (state.selectedCachePackages.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${state.selectedCachePackages.size} selected",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        TextButton(onClick = onClearCacheSelection) { Text("Clear selection") }
+                    }
+                }
+                when {
+                    state.scanningAppCaches -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text("Scanning app cache directories...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    scan.error.isNotBlank() -> Text(scan.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    !scan.loaded -> Text("Tap Rescan to inspect app cache sizes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    filteredEntries.isEmpty() -> Text(
+                        text = if (scan.entries.isEmpty()) "No app caches above 16 KiB found." else "No packages match that filter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp),
+                    ) {
+                        items(filteredEntries, key = { it.packageName }) { entry ->
+                            val isExcluded = entry.packageName in state.excludedCachePackages
+                            val isSelected = entry.packageName in state.selectedCachePackages
+                            val breakdown = buildList {
+                                if (scan.rootScanned) {
+                                    add("Int ${DexoptEngine.formatBytes(entry.internalCacheBytes)}")
+                                    if (entry.codeCacheBytes > 0L) {
+                                        add("Code ${DexoptEngine.formatBytes(entry.codeCacheBytes)}")
+                                    }
+                                }
+                                if (entry.externalCacheBytes > 0L || !scan.rootScanned) {
+                                    add("Ext ${DexoptEngine.formatBytes(entry.externalCacheBytes)}")
+                                }
+                            }.joinToString(" · ")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isExcluded, role = Role.Checkbox) {
+                                        onToggleCacheSelection(entry.packageName)
+                                    }
+                                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Checkbox(
+                                    checked = isSelected,
+                                    enabled = !isExcluded,
+                                    onCheckedChange = null,
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = entry.packageName,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (isExcluded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = if (isExcluded) "Excluded · $breakdown" else breakdown,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onToggleExcludeCachePkg(entry.packageName) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(if (isExcluded) "Kept" else "Keep")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (state.selectedCachePackages.isNotEmpty()) {
+                Button(
+                    onClick = onRequestCleanSelectedAppCaches,
+                    enabled = !state.runtime.isRunning,
+                ) {
+                    Text("Clean Selected (${state.selectedCachePackages.size})")
+                }
+            } else {
+                Button(
+                    onClick = onRequestCleanAllAppCaches,
+                    enabled = !state.runtime.isRunning,
+                ) {
+                    Text("Clean All")
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onRefreshAppCaches,
+                    enabled = !state.scanningAppCaches && !state.runtime.isRunning,
+                ) {
+                    Text("Rescan")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun AppCacheConfirmDialog(
+    mode: AppCacheConfirmMode,
+    state: TogiUiState,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val selectedSet = if (mode == AppCacheConfirmMode.SELECTED) state.selectedCachePackages else null
+    val runGlobalTrim = AppCacheEngine.shouldRunGlobalTrim(
+        hasRoot = state.privilege.hasRoot,
+        includeCodeCache = state.includeCodeCache,
+        targetPackages = selectedSet,
+        excludedPackages = state.excludedCachePackages,
+    )
+    val scopeText = if (mode == AppCacheConfirmMode.SELECTED) {
+        "Clean cache contents for ${state.selectedCachePackages.size} selected app(s)."
+    } else if (state.excludedCachePackages.isNotEmpty()) {
+        "Clean cache contents for all apps except ${state.excludedCachePackages.size} excluded app(s)."
+    } else {
+        "Clean cache contents for all apps."
+    }
+    val trimNote = if (runGlobalTrim) {
+        "Android pm trim-caches will run first."
+    } else {
+        "Global pm trim-caches will be skipped."
+    }
+    val codeNote = if (state.privilege.hasRoot) {
+        if (state.includeCodeCache) "code_cache is included." else "code_cache is preserved."
+    } else {
+        "Internal /data/user/0 cache requires Root."
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (mode == AppCacheConfirmMode.SELECTED) "Clean Selected App Caches?" else "Clean All App Caches?") },
+        text = {
+            Text(
+                text = "$scopeText $codeNote $trimNote User data, databases, shared_prefs, and logins are never touched. No reboot is required.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text("Clean Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun PostWipeRebootDialog(
+    summary: String,
+    isRebooting: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reboot Recommended") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    text = "Android rebuilds Dalvik/ART, overlay, and package caches on boot. Continuing without rebooting may cause temporary app lag or resource glitches. First boot after wipe takes 1-3 minutes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, enabled = !isRebooting) {
+                Text(if (isRebooting) "Rebooting..." else "Reboot Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Reboot Later")
+            }
+        },
+    )
+}
+
+@Composable
+private fun UpdateDialog(
+    state: TogiUiState,
+    onSelectUpdateChannel: (UpdateChannel) -> Unit,
+    onSetAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onGrantInstallPermission: () -> Unit,
+    onInstallVerifiedUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val update = state.availableUpdate
+    val hasVerifiedApk = state.verifiedUpdateApk != null && !state.downloadingUpdate
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("App Updates") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Installed: v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Release channel", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        UpdateChannel.entries.forEach { ch ->
+                            val selected = state.updateChannel == ch
+                            if (selected) {
+                                Button(
+                                    onClick = { onSelectUpdateChannel(ch) },
+                                    enabled = !state.downloadingUpdate,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSelectUpdateChannel(ch) },
+                                    enabled = !state.downloadingUpdate,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (state.updateChannel == UpdateChannel.STABLE) {
+                            "Offers tagged Stable releases only."
+                        } else {
+                            "Offers CI pre-releases and newer Stable releases."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .toggleable(
+                            value = state.autoCheckUpdates,
+                            role = Role.Switch,
+                            onValueChange = onSetAutoCheckUpdates,
+                        )
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Check automatically on launch", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Checks GitHub Releases silently in the background.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = state.autoCheckUpdates, onCheckedChange = null)
+                }
+                if (state.checkingUpdate) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = "Checking GitHub Releases...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (state.updateError.isNotBlank()) {
+                    Text(
+                        text = state.updateError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (update != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = update.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "${update.tagName} (${if (update.isPrerelease) "CI pre-release" else "Stable"})",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (update.notes.isNotBlank()) {
+                                Text(
+                                    text = update.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 120.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                )
+                            }
+                            if (state.downloadingUpdate) {
+                                if (state.downloadProgress < 0) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        text = "Downloading and verifying SHA-256...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { (state.downloadProgress / 100f).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Text(
+                                        text = "Downloading and verifying SHA-256 (${state.downloadProgress}%)...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else if (hasVerifiedApk && !state.canInstallPackages) {
+                                Text(
+                                    text = "Allow Togi to install unknown apps in Android settings before installing.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    if (!state.downloadingUpdate) {
+                        TextButton(
+                            onClick = onCheckForUpdates,
+                            enabled = !state.checkingUpdate,
+                        ) {
+                            Text("Check Again")
+                        }
+                    }
+                }
+                if (state.updateStatus.isNotBlank() && !state.downloadingUpdate) {
+                    Text(
+                        text = state.updateStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                state.downloadingUpdate -> TextButton(onClick = onCancelUpdateDownload) {
+                    Text("Cancel Download")
+                }
+                hasVerifiedApk && !state.canInstallPackages -> Button(onClick = onGrantInstallPermission) {
+                    Text("Allow Install")
+                }
+                hasVerifiedApk -> Button(onClick = onInstallVerifiedUpdate) {
+                    Text("Install Update")
+                }
+                update != null -> Button(onClick = onDownloadUpdate) {
+                    Text("Download & Verify")
+                }
+                else -> Button(
+                    onClick = onCheckForUpdates,
+                    enabled = !state.checkingUpdate,
+                ) {
+                    Text("Check Now")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (state.downloadingUpdate) "Hide" else "Close")
+            }
+        },
+    )
 }
 
 @Composable

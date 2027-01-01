@@ -75,7 +75,7 @@ object DexoptEngine {
               echo "! pm list packages failed (exit ${'$'}pm_rc): ${'$'}(printf '%s\n' "${'$'}raw_pkgs" | head -n1)"
               exit 2
             fi
-            pkgs="${'$'}(printf '%s\n' "${'$'}raw_pkgs" | tr -d '\r' | sed -n 's/^package://p' | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' | sort -u)"
+            pkgs="${'$'}(printf '%s\n' "${'$'}raw_pkgs" | tr -d '\r' | sed -n 's/^package://p' | grep -E '${VALID_PKG_RE.pattern}' | sort -u)"
             total="${'$'}(printf '%s\n' "${'$'}pkgs" | grep -c '.')"
             if [ "${'$'}{total:-0}" -le 0 ]; then
               echo "! No valid packages returned by pm list packages."
@@ -203,7 +203,7 @@ object DexoptEngine {
               printf '%s\n' "${'$'}raw" | head -n1
               exit "${'$'}rc"
             fi
-            printf '%s\n' "${'$'}raw" | tr -d '\r' | sed -n 's/^package://p' | grep -E '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' | sort -u
+            printf '%s\n' "${'$'}raw" | tr -d '\r' | sed -n 's/^package://p' | grep -E '${VALID_PKG_RE.pattern}' | sort -u
         """.trimIndent()
         val (rc, lines) = ShellRunner.runShellCaptureChecked(script, timeoutSeconds = 12L)
         if (rc != 0) {

@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startAfterNotifPrompt = savedInstanceState?.getBoolean(KEY_START_AFTER_NOTIF) == true
         enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -113,6 +114,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_START_AFTER_NOTIF, startAfterNotifPrompt)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshNotificationStatus()
@@ -136,5 +142,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         viewModel.startDexopt(notificationsDeniedNotice = !granted)
+    }
+
+    private companion object {
+        const val KEY_START_AFTER_NOTIF = "start_after_notif_prompt"
     }
 }

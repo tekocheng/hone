@@ -14,6 +14,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
@@ -79,11 +80,13 @@ object AppUpdater {
     private const val MAX_REDIRECTS = 5
     private const val MAX_API_BYTES = 1_048_576
     private const val MAX_SHA_BYTES = 4_096
-    private const val MAX_APK_BYTES = 50L * 1024L * 1024L
+    internal const val MAX_APK_BYTES = 50L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val UPDATES_SUBDIR = "updates"
-    private const val APK_FILE_NAME = "togi-update.apk"
+    internal const val APK_FILE_NAME = "togi-update.apk"
+    private const val PART_PREFIX = "togi-update-"
+    private const val PART_SUFFIX = ".part"
 
     private val VERSION_RE = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-ci\.(\d+)(?:\.[0-9A-Za-z-]+)?)?$""")
     private val SHA256_RE = Regex("""^([0-9a-fA-F]{64})(?:\s|$)""")
@@ -168,17 +171,18 @@ object AppUpdater {
         return best?.second
     }
 
-    private fun openValidatedConnection(
+    internal fun openValidatedConnection(
         startUrl: String,
         isApi: Boolean,
         activeConnRef: AtomicReference<HttpURLConnection?>? = null,
         isCancelled: () -> Boolean = { false },
+        urlValidator: (url: String, isApi: Boolean, initialHop: Boolean) -> Boolean = ::isAllowedUrl,
     ): HttpURLConnection? {
         var curUrl = startUrl
         var initial = true
         repeat(MAX_REDIRECTS + 1) {
             if (isCancelled()) throw CancellationException("Download cancelled.")
-            if (!isAllowedUrl(curUrl, isApi = isApi, initialHop = initial)) {
+            if (!urlValidator(curUrl, isApi, initial)) {
                 throw SecurityException("Blocked disallowed update URL: $curUrl")
             }
             val conn = (URI(curUrl).toURL().openConnection() as HttpURLConnection).apply {
@@ -189,23 +193,31 @@ object AppUpdater {
                 if (isApi) setRequestProperty("Accept", "application/vnd.github+json")
             }
             activeConnRef?.set(conn)
-            if (isCancelled()) {
+            val code: Int
+            val redirectLocation: String
+            try {
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+                code = conn.responseCode
+                redirectLocation = if (code in listOf(301, 302, 303, 307, 308)) {
+                    conn.getHeaderField("Location").orEmpty()
+                } else {
+                    ""
+                }
+            } catch (t: Throwable) {
                 activeConnRef?.compareAndSet(conn, null)
                 conn.disconnect()
-                throw CancellationException("Download cancelled.")
+                throw t
             }
-            val code = conn.responseCode
             if (code == 404 && isApi) {
                 activeConnRef?.compareAndSet(conn, null)
                 conn.disconnect()
                 return null
             }
             if (code in listOf(301, 302, 303, 307, 308)) {
-                val loc = conn.getHeaderField("Location").orEmpty()
                 activeConnRef?.compareAndSet(conn, null)
                 conn.disconnect()
-                if (loc.isBlank()) throw IllegalStateException("Redirect missing Location header.")
-                curUrl = URI(curUrl).resolve(loc).toString()
+                if (redirectLocation.isBlank()) throw IllegalStateException("Redirect missing Location header.")
+                curUrl = URI(curUrl).resolve(redirectLocation).toString()
                 initial = false
             } else {
                 if (code !in 200..299) {
@@ -284,12 +296,92 @@ object AppUpdater {
         }
     }
 
-    suspend fun checkForUpdate(channel: UpdateChannel): Result<AvailableUpdate?> = withContext(Dispatchers.IO) {
+    internal fun cleanupStaleUpdatesDir(updatesDir: File, deleteVerifiedApk: Boolean = false) {
+        if (!updatesDir.isDirectory) return
+        updatesDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val isStalePart = file.name.startsWith(PART_PREFIX) && file.name.endsWith(PART_SUFFIX)
+            val isObsoleteApk = deleteVerifiedApk && file.name == APK_FILE_NAME
+            if (isStalePart || isObsoleteApk) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    fun cleanupStaleUpdates(context: Context, deleteVerifiedApk: Boolean = false) {
+        cleanupStaleUpdatesDir(File(context.filesDir, UPDATES_SUBDIR), deleteVerifiedApk = deleteVerifiedApk)
+    }
+
+    internal fun streamAndVerifyApk(
+        input: InputStream,
+        partFile: File,
+        finalFile: File,
+        expectedSha256: String,
+        declaredLen: Long,
+        onProgress: (Int) -> Unit,
+        isCancelled: () -> Boolean,
+    ): Result<File> = try {
+        if (declaredLen > MAX_APK_BYTES) {
+            return Result.failure(IllegalStateException("Update APK exceeds 50 MiB safety cap."))
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var totalRead = 0L
+        var lastPct = -1
+        if (declaredLen <= 0L) onProgress(-1)
+        FileOutputStream(partFile).use { output ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+                val n = input.read(buf)
+                if (n <= 0) break
+                totalRead += n
+                if (totalRead > MAX_APK_BYTES) {
+                    throw IllegalStateException("Update APK exceeds 50 MiB safety cap.")
+                }
+                digest.update(buf, 0, n)
+                output.write(buf, 0, n)
+                if (declaredLen > 0L) {
+                    val pct = ((totalRead * 100L) / declaredLen).toInt().coerceIn(0, 100)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(pct)
+                    }
+                }
+            }
+            if (isCancelled()) throw CancellationException("Download cancelled.")
+            output.fd.sync()
+        }
+        if (isCancelled()) throw CancellationException("Download cancelled.")
+        val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!actualSha.equals(expectedSha256, ignoreCase = true)) {
+            return Result.failure(IllegalStateException("SHA-256 mismatch; download deleted."))
+        }
+        if (isCancelled()) throw CancellationException("Download cancelled.")
+        // Atomic rename on POSIX preserves any prior verified APK if rename fails.
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+        }
+        onProgress(100)
+        Result.success(finalFile)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    } finally {
+        partFile.delete()
+    }
+
+    suspend fun checkForUpdate(
+        channel: UpdateChannel,
+        activeConnRef: AtomicReference<HttpURLConnection?>? = null,
+        isCancelled: () -> Boolean = { false },
+    ): Result<AvailableUpdate?> = withContext(Dispatchers.IO) {
         try {
             val isStable = channel == UpdateChannel.STABLE
             val url = if (isStable) LATEST_RELEASE_API_URL else RELEASES_API_URL
-            val conn = openValidatedConnection(url, isApi = true) ?: return@withContext Result.success(null)
-            val body = readBoundedText(conn, MAX_API_BYTES)
+            val conn = openValidatedConnection(url, isApi = true, activeConnRef, isCancelled)
+                ?: return@withContext Result.success(null)
+            val body = readBoundedText(conn, MAX_API_BYTES, activeConnRef, isCancelled)
             val releases = parseReleasesJson(body, singleObject = isStable)
             Result.success(selectBestUpdate(releases, channel, BuildConfig.VERSION_NAME))
         } catch (ce: CancellationException) {
@@ -308,7 +400,8 @@ object AppUpdater {
     ): Result<File> = withContext(Dispatchers.IO) {
         // Store under filesDir so Android's pm trim-caches cannot delete a verified update APK.
         val updatesDir = File(context.filesDir, UPDATES_SUBDIR).apply { mkdirs() }
-        val partFile = File.createTempFile("togi-update-", ".part", updatesDir)
+        cleanupStaleUpdatesDir(updatesDir, deleteVerifiedApk = false)
+        val partFile = File.createTempFile(PART_PREFIX, PART_SUFFIX, updatesDir)
         val finalFile = File(updatesDir, APK_FILE_NAME)
         try {
             if (isCancelled()) throw CancellationException("Download cancelled.")
@@ -326,52 +419,22 @@ object AppUpdater {
                 apkConn.disconnect()
                 return@withContext Result.failure(IllegalStateException("Update APK exceeds 50 MiB safety cap."))
             }
-            val digest = MessageDigest.getInstance("SHA-256")
-            var totalRead = 0L
-            var lastPct = -1
-            if (declaredLen <= 0L) onProgress(-1)
             try {
                 apkConn.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            if (isCancelled()) throw CancellationException("Download cancelled.")
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            totalRead += n
-                            if (totalRead > MAX_APK_BYTES) {
-                                throw IllegalStateException("Update APK exceeds 50 MiB safety cap.")
-                            }
-                            digest.update(buf, 0, n)
-                            output.write(buf, 0, n)
-                            if (declaredLen > 0L) {
-                                val pct = ((totalRead * 100L) / declaredLen).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
-                                }
-                            }
-                        }
-                        if (isCancelled()) throw CancellationException("Download cancelled.")
-                        output.fd.sync()
-                    }
+                    streamAndVerifyApk(
+                        input = input,
+                        partFile = partFile,
+                        finalFile = finalFile,
+                        expectedSha256 = expectedSha,
+                        declaredLen = declaredLen,
+                        onProgress = onProgress,
+                        isCancelled = isCancelled,
+                    )
                 }
             } finally {
                 activeConnRef.compareAndSet(apkConn, null)
                 apkConn.disconnect()
             }
-            if (isCancelled()) throw CancellationException("Download cancelled.")
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                return@withContext Result.failure(IllegalStateException("SHA-256 mismatch; download deleted."))
-            }
-            if (isCancelled()) throw CancellationException("Download cancelled.")
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-            }
-            onProgress(100)
-            Result.success(finalFile)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

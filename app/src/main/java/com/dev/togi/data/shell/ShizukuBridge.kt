@@ -41,8 +41,7 @@ object ShizukuBridge {
 
     private val initialized = AtomicBoolean(false)
     private val statusGen = AtomicLong(0L)
-    @Volatile private var cachedStatus: ShizukuStatus? = null
-    @Volatile private var cachedStatusAtNs: Long = 0L
+    @Volatile private var statusCache: Pair<ShizukuStatus, Long>? = null
     private val bindLock = Any()
     private val bindOpLock = Any()
     private val bindingInFlight = AtomicBoolean(false)
@@ -63,14 +62,13 @@ object ShizukuBridge {
 
     private fun invalidateStatusCache() {
         statusGen.incrementAndGet()
-        cachedStatus = null
-        cachedStatusAtNs = 0L
+        statusCache = null
     }
 
     private fun getStatusCached(): ShizukuStatus {
-        val snap = cachedStatus
-        if (snap != null && (System.nanoTime() - cachedStatusAtNs) in 0L..STATUS_CACHE_TTL_NS) {
-            return snap
+        val snap = statusCache
+        if (snap != null && (System.nanoTime() - snap.second) in 0L..STATUS_CACHE_TTL_NS) {
+            return snap.first
         }
         return refreshStatus()
     }
@@ -252,8 +250,7 @@ object ShizukuBridge {
             }
         }
         if (statusGen.get() == genBefore) {
-            cachedStatusAtNs = System.nanoTime()
-            cachedStatus = computed
+            statusCache = computed to System.nanoTime()
             if (_status.value != computed) _status.value = computed
         }
         return computed

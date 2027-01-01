@@ -159,6 +159,140 @@ class AppCacheEngineTest {
     }
 
     @Test
+    fun clearScriptPassesSyntaxAndRunsEndToEndAgainstTempDirs() {
+        val scripts = listOf(
+            AppCacheEngine.buildScanAppCachesScript(hasRoot = true),
+            AppCacheEngine.buildScanAppCachesScript(hasRoot = false),
+            AppCacheEngine.buildClearAppCachesScript(hasRoot = true, includeCodeCache = false),
+            AppCacheEngine.buildClearAppCachesScript(hasRoot = true, includeCodeCache = true),
+            AppCacheEngine.buildClearAppCachesScript(hasRoot = true, includeCodeCache = true, excludedPackages = setOf("com.keep.me")),
+            AppCacheEngine.buildClearAppCachesScript(hasRoot = true, targetPackages = setOf("com.target.app")),
+            AppCacheEngine.buildClearAppCachesScript(hasRoot = false),
+        )
+        for (s in scripts) {
+            val syntax = ProcessBuilder("sh", "-n", "-c", s).redirectErrorStream(true).start()
+            val err = syntax.inputStream.bufferedReader().readText()
+            assertEquals("sh -n failed: $err", 0, syntax.waitFor())
+        }
+
+        val tmpRoot = Files.createTempDirectory("togi-cache-e2e").toFile()
+        try {
+            val dataRoot = File(tmpRoot, "data_user_0").apply { mkdirs() }
+            val extRoot = File(tmpRoot, "ext_data").apply { mkdirs() }
+            val binDir = File(tmpRoot, "bin").apply { mkdirs() }
+            val outsideTarget = File(tmpRoot, "outside").apply { mkdirs() }
+            val untouched = File(outsideTarget, "keep.txt").apply { writeText("secret") }
+
+            File(dataRoot, "com.empty.app/cache").mkdirs()
+            File(dataRoot, "com.full.app/cache").apply { mkdirs() }
+                .let { File(it, "blob.bin").writeBytes(ByteArray(16 * 1024) { 1 }) }
+            File(dataRoot, "com.full.app/code_cache").apply { mkdirs() }
+                .let { File(it, "shader.bin").writeBytes(ByteArray(8 * 1024) { 2 }) }
+            File(extRoot, "com.full.app/cache").apply { mkdirs() }
+                .let { File(it, "ext.bin").writeBytes(ByteArray(8 * 1024) { 3 }) }
+            val keptFile = File(dataRoot, "com.keep.me/cache").apply { mkdirs() }
+                .let { File(it, "stay.bin").apply { writeBytes(ByteArray(8 * 1024) { 4 }) } }
+            val ownFile = File(dataRoot, "com.dev.togi/cache").apply { mkdirs() }
+                .let { File(it, "own.bin").apply { writeBytes(ByteArray(8 * 1024) { 5 }) } }
+            val symPkg = File(dataRoot, "com.sym.app").apply { mkdirs() }
+            Files.createSymbolicLink(File(symPkg, "cache").toPath(), outsideTarget.toPath())
+            Files.createSymbolicLink(File(symPkg, "code_cache").toPath(), File(tmpRoot, "missing-target").toPath())
+
+            // Stub pm trim-caches to wipe internal cache before the loop, proving PRE_RAW tracks pre-trim hits.
+            val pmStub = File(binDir, "pm").apply {
+                writeText(
+                    """
+                        #!/bin/sh
+                        find "${dataRoot.absolutePath}/com.full.app" -type f -exec rm -f {} +
+                        exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            assertTrue(pmStub.canExecute())
+
+            val rawScript = AppCacheEngine.buildClearAppCachesScript(
+                hasRoot = true,
+                ownPackageName = "com.dev.togi",
+                includeCodeCache = true,
+                excludedPackages = setOf("com.keep.me"),
+            )
+            val testScript = rawScript
+                .replace("DATA_ROOT=\"/data/user/0\"", "DATA_ROOT=\"${dataRoot.absolutePath}\"")
+                .replace("EXT_ROOT=\"/sdcard/Android/data\"", "EXT_ROOT=\"${extRoot.absolutePath}\"")
+                .replace("if [ -d /data/media/0/Android/data ] && [ ! -L /data/media/0/Android/data ]; then", "if false; then")
+                .replace("sync\n", "")
+            val pb = ProcessBuilder("sh", "-c", "export PATH=\"${binDir.absolutePath}:\$PATH\"\n$testScript")
+                .redirectErrorStream(true)
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("Root E2E failed: $out", 0, proc.waitFor())
+            val summaryLine = out.lineSequence().firstOrNull { it.startsWith("APPCACHE_SUMMARY|") }
+            val summary = summaryLine?.let { AppCacheEngine.parseAppCacheSummaryLine(it) }
+            assertEquals("Unexpected summary in output:\n$out", 1, summary?.cleanedApps)
+            assertTrue("Expected freedBytes > 0 in $summaryLine", (summary?.freedBytes ?: 0L) > 0L)
+            assertEquals("Expected 2 blocked symlinks in $summaryLine", 2, summary?.failedDirs)
+            assertEquals(false, summary?.globalTrimRan)
+            assertTrue(File(dataRoot, "com.full.app/cache").listFiles().isNullOrEmpty())
+            assertTrue(File(extRoot, "com.full.app/cache").listFiles().isNullOrEmpty())
+            assertTrue(keptFile.isFile)
+            assertTrue(ownFile.isFile)
+            assertTrue(untouched.isFile)
+
+            // Verify ADB mode ignores DATA_ROOT and does not count empty ext dirs.
+            File(extRoot, "com.emptyext.app/cache").mkdirs()
+            val adbRaw = AppCacheEngine.buildClearAppCachesScript(hasRoot = false, ownPackageName = "com.dev.togi")
+            val adbScript = adbRaw
+                .replace("DATA_ROOT=\"/data/user/0\"", "DATA_ROOT=\"${dataRoot.absolutePath}\"")
+                .replace("EXT_ROOT=\"/sdcard/Android/data\"", "EXT_ROOT=\"${extRoot.absolutePath}\"")
+                .replace("sync\n", "")
+            File(extRoot, "com.adb.app/cache").apply { mkdirs() }
+                .let { File(it, "ext.bin").writeBytes(ByteArray(8 * 1024) { 7 }) }
+            val adbProc = ProcessBuilder("sh", "-c", "export PATH=\"${binDir.absolutePath}:\$PATH\"\n$adbScript")
+                .redirectErrorStream(true)
+                .start()
+            val adbOut = adbProc.inputStream.bufferedReader().readText()
+            assertEquals("ADB E2E failed: $adbOut", 0, adbProc.waitFor())
+            val adbSummary = adbOut.lineSequence()
+                .firstOrNull { it.startsWith("APPCACHE_SUMMARY|") }
+                ?.let { AppCacheEngine.parseAppCacheSummaryLine(it) }
+            assertEquals("Unexpected ADB summary:\n$adbOut", 1, adbSummary?.cleanedApps)
+            assertTrue(keptFile.isFile)
+            assertTrue(ownFile.isFile)
+
+            // Re-populate com.full.app and run global trim mode (no exclusions) to prove pre-trim hits stay accurate.
+            File(dataRoot, "com.full.app/cache/blob.bin").writeBytes(ByteArray(16 * 1024) { 1 })
+            File(dataRoot, "com.full.app/code_cache/shader.bin").writeBytes(ByteArray(8 * 1024) { 2 })
+            File(extRoot, "com.full.app/cache/ext.bin").writeBytes(ByteArray(8 * 1024) { 3 })
+            val globalRaw = AppCacheEngine.buildClearAppCachesScript(
+                hasRoot = true,
+                ownPackageName = "com.dev.togi",
+                includeCodeCache = true,
+            )
+            val globalScript = globalRaw
+                .replace("DATA_ROOT=\"/data/user/0\"", "DATA_ROOT=\"${dataRoot.absolutePath}\"")
+                .replace("EXT_ROOT=\"/sdcard/Android/data\"", "EXT_ROOT=\"${extRoot.absolutePath}\"")
+                .replace("if [ -d /data/media/0/Android/data ] && [ ! -L /data/media/0/Android/data ]; then", "if false; then")
+                .replace("sync\n", "")
+            val globalProc = ProcessBuilder("sh", "-c", "export PATH=\"${binDir.absolutePath}:\$PATH\"\n$globalScript")
+                .redirectErrorStream(true)
+                .start()
+            val globalOut = globalProc.inputStream.bufferedReader().readText()
+            assertEquals("Global trim E2E failed: $globalOut", 0, globalProc.waitFor())
+            val globalSummary = globalOut.lineSequence()
+                .firstOrNull { it.startsWith("APPCACHE_SUMMARY|") }
+                ?.let { AppCacheEngine.parseAppCacheSummaryLine(it) }
+            assertEquals("Unexpected global summary:\n$globalOut", 2, globalSummary?.cleanedApps)
+            assertEquals(2, globalSummary?.failedDirs)
+            assertEquals(true, globalSummary?.globalTrimRan)
+            assertTrue(ownFile.isFile)
+            assertTrue(untouched.isFile)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun summaryParserAndReclaimableBytesWork() {
         val summary = AppCacheEngine.parseAppCacheSummaryLine("APPCACHE_SUMMARY|12|2048|1|0")
         assertEquals(12, summary?.cleanedApps)
