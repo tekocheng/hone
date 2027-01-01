@@ -322,8 +322,8 @@ object AppCacheEngine {
         return """
             OWN=$qOwn
             EXCL=$qExcl
-            NL='
-            '
+            NL="${'$'}(printf '\nx')"
+            NL="${'$'}{NL%x}"
             is_excluded() {
               [ "${'$'}1" = "${'$'}OWN" ] && return 0
               case "${'$'}EXCL" in *"|${'$'}1|"*) return 0 ;; esac
