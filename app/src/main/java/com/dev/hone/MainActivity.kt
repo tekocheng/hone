@@ -14,7 +14,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.dev.hone.data.dexopt.AppCacheConfirmMode
 import com.dev.hone.data.dexopt.ThemePreference
 import com.dev.hone.ui.HoneRoot
 import com.dev.hone.ui.HoneViewModel
@@ -32,6 +31,12 @@ class MainActivity : ComponentActivity() {
             startAfterNotifPrompt = false
             viewModel.startDexopt(notificationsDeniedNotice = !granted)
         }
+    }
+
+    private val legacyStorageLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.refreshStorageInfo()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,53 +67,10 @@ class MainActivity : ComponentActivity() {
             HoneTheme(darkTheme = darkTheme, dynamicColor = state.dynamicColor) {
                 HoneRoot(
                     state = state,
-                    onSetTheme = { viewModel.setThemePreference(it) },
-                    onSetDynamicColor = { viewModel.setDynamicColor(it) },
-                    onCycleTheme = { viewModel.cycleTheme(it) },
-                    onSetWizardStep = { viewModel.setWizardStep(it) },
-                    onOpenWizard = { viewModel.openSetupWizard() },
-                    onCompleteWizard = { viewModel.completeSetupWizard() },
+                    viewModel = viewModel,
                     onRequestNotifications = { requestNotifPermission(startAfter = false) },
-                    onRefreshAccess = { viewModel.refreshAccess(forceRootProbe = true) },
-                    onRequestShizuku = { viewModel.requestShizukuPermission() },
-                    onSelectMode = { viewModel.selectMode(it) },
-                    onSelectTarget = { viewModel.selectTarget(it) },
-                    onOpenPackagePicker = { viewModel.setShowPackagePicker(true) },
-                    onDismissPackagePicker = { viewModel.setShowPackagePicker(false) },
-                    onQueryChange = { viewModel.updatePackageQuery(it) },
-                    onSelectPackage = { viewModel.selectPackage(it) },
-                    onReloadPackages = { viewModel.loadUserPackages() },
                     onStartDexopt = { startDexoptWithNotificationCheck() },
-                    onCancelTask = { viewModel.cancelActiveTask() },
-                    onRefreshCaches = { viewModel.refreshCacheStats() },
-                    onOpenCacheDialog = { viewModel.setShowCacheDialog(true) },
-                    onDismissCacheDialog = { viewModel.setShowCacheDialog(false) },
-                    onConfirmWipeCaches = { d, r, p -> viewModel.wipeSystemCachesConfirmed(d, r, p) },
-                    onDismissRebootDialog = { viewModel.dismissPostWipeRebootDialog() },
-                    onConfirmReboot = { viewModel.rebootSystemNow() },
-                    onRefreshAppCaches = { viewModel.refreshAppCaches() },
-                    onOpenAppCacheDialog = { viewModel.setShowAppCacheDialog(true) },
-                    onDismissAppCacheDialog = { viewModel.setShowAppCacheDialog(false) },
-                    onAppCacheQueryChange = { viewModel.updateAppCacheQuery(it) },
-                    onSetIncludeCodeCache = { viewModel.setIncludeCodeCache(it) },
-                    onToggleCacheSelection = { viewModel.toggleCacheSelection(it) },
-                    onClearCacheSelection = { viewModel.clearCacheSelection() },
-                    onToggleExcludeCachePkg = { viewModel.toggleExcludeCachePackage(it) },
-                    onRequestCleanAllAppCaches = { viewModel.requestCleanAppCaches(AppCacheConfirmMode.ALL) },
-                    onRequestCleanSelectedAppCaches = { viewModel.requestCleanAppCaches(AppCacheConfirmMode.SELECTED) },
-                    onDismissAppCacheConfirm = { viewModel.dismissAppCacheConfirm() },
-                    onConfirmCleanAppCaches = { viewModel.confirmCleanAppCaches() },
-                    onDismissNotice = { viewModel.dismissNotice() },
-                    onClearLog = { viewModel.clearLog() },
-                    onOpenUpdateDialog = { viewModel.setShowUpdateDialog(true) },
-                    onDismissUpdateDialog = { viewModel.setShowUpdateDialog(false) },
-                    onSelectUpdateChannel = { viewModel.selectUpdateChannel(it) },
-                    onSetAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
-                    onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
-                    onDownloadUpdate = { viewModel.downloadAvailableUpdate() },
-                    onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
-                    onGrantInstallPermission = { viewModel.openInstallPermissionSettings() },
-                    onInstallVerifiedUpdate = { viewModel.installVerifiedUpdate() },
+                    onRequestStorageAccess = { requestStorageAccess() },
                 )
             }
         }
@@ -123,6 +85,20 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshNotificationStatus()
         viewModel.refreshInstallPermission()
+        viewModel.refreshStorageInfo()
+    }
+
+    private fun requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            viewModel.openAllFilesAccessSettings()
+        } else {
+            legacyStorageLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+        }
     }
 
     private fun requestNotifPermission(startAfter: Boolean) {

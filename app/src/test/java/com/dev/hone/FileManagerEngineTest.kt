@@ -1,0 +1,271 @@
+package com.dev.hone
+
+import com.dev.hone.data.files.FileEntry
+import com.dev.hone.data.files.FileManagerEngine
+import com.dev.hone.data.files.FileSortBy
+import com.dev.hone.data.files.SortOrder
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class FileManagerEngineTest {
+
+    @Test
+    fun pathNormalizationValidationAndGuardsWork() {
+        assertEquals("/", FileManagerEngine.normalizePath(""))
+        assertEquals("/", FileManagerEngine.normalizePath("///"))
+        assertEquals("/storage/emulated/0", FileManagerEngine.normalizePath("/storage//emulated/./0/"))
+        assertEquals("/storage", FileManagerEngine.normalizePath("/storage/emulated/.."))
+        assertEquals("/", FileManagerEngine.parentPath("/data"))
+        assertEquals("/data", FileManagerEngine.parentPath("/data/local"))
+        assertEquals("/data/test.txt", FileManagerEngine.childPath("/data", "test.txt"))
+        assertEquals("/top", FileManagerEngine.childPath("/", "top"))
+
+        assertTrue(FileManagerEngine.isValidEntryName("notes.txt"))
+        assertTrue(FileManagerEngine.isValidEntryName(".nomedia"))
+        assertFalse(FileManagerEngine.isValidEntryName(""))
+        assertFalse(FileManagerEngine.isValidEntryName("."))
+        assertFalse(FileManagerEngine.isValidEntryName(".."))
+        assertFalse(FileManagerEngine.isValidEntryName("a/b"))
+        assertFalse(FileManagerEngine.isValidEntryName("bad\nname"))
+
+        assertTrue(FileManagerEngine.isProtectedPath("/"))
+        assertTrue(FileManagerEngine.isProtectedPath("/system"))
+        assertTrue(FileManagerEngine.isProtectedPath("/storage/emulated/0/"))
+        assertFalse(FileManagerEngine.isProtectedPath("/storage/emulated/0/Download"))
+
+        assertTrue(FileManagerEngine.isDescendantOrSame("/a/b", "/a/b"))
+        assertTrue(FileManagerEngine.isDescendantOrSame("/a/b", "/a/b/c"))
+        assertFalse(FileManagerEngine.isDescendantOrSame("/a/b", "/a/bc"))
+
+        assertEquals(
+            listOf("/" to "/", "storage" to "/storage", "emulated" to "/storage/emulated", "0" to "/storage/emulated/0"),
+            FileManagerEngine.breadcrumbSegments("/storage/emulated/0"),
+        )
+    }
+
+    @Test
+    fun octalAndSymbolicModeHelpersWork() {
+        assertEquals(0x1A4, FileManagerEngine.parseOctalMode("644"))
+        assertEquals(0x1ED, FileManagerEngine.parseOctalMode("0755"))
+        assertNull(FileManagerEngine.parseOctalMode("999"))
+        assertNull(FileManagerEngine.parseOctalMode("75"))
+        assertEquals("0644", FileManagerEngine.formatOctalMode(0x1A4))
+        assertEquals("-rw-r--r--", FileManagerEngine.octalToSymbolic(0x1A4, isDir = false))
+        assertEquals("drwxr-xr-x", FileManagerEngine.octalToSymbolic(0x1ED, isDir = true))
+    }
+
+    @Test
+    fun sortOrdersDirectoriesFirstAndParsesPipeInFilenames() {
+        val listing = FileManagerEngine.parseListDirectoryLines(
+            parentPath = "/data/local",
+            lines = listOf(
+                "FM_ITEM|regular file|256|1700000000|644|-rw-r--r--|root|root|/data/local/./a|b.txt",
+                "FM_ITEM|directory|4096|1700000100|755|drwxr-xr-x|root|root|/data/local/./sub",
+                "FM_ITEM|symbolic link|12|1700000200|777|lrwxrwxrwx|root|root|/data/local/./link",
+                "FM_DONE|0",
+            ),
+        )
+        assertTrue(listing.loaded)
+        assertEquals(3, listing.entries.size)
+        val pipeFile = listing.entries.first { it.name == "a|b.txt" }
+        assertEquals("/data/local/a|b.txt", pipeFile.path)
+        assertEquals(256L, pipeFile.sizeBytes)
+        assertEquals("644", pipeFile.octalMode)
+        assertTrue(listing.entries.first { it.name == "sub" }.isDirectory)
+        assertTrue(listing.entries.first { it.name == "link" }.isSymlink)
+
+        val sorted = FileManagerEngine.sortEntries(listing.entries, FileSortBy.NAME, SortOrder.ASC)
+        assertEquals("sub", sorted[0].name)
+        assertEquals("a|b.txt", sorted[1].name)
+        assertEquals("link", sorted[2].name)
+
+        val errListing = FileManagerEngine.parseListDirectoryLines("/missing", listOf("FM_ERR|Path does not exist."))
+        assertFalse(errListing.loaded)
+        assertTrue(errListing.error.contains("does not exist"))
+    }
+
+    @Test
+    fun generatedShellScriptsPassSyntaxAndRunEndToEnd() {
+        val tmpRoot = Files.createTempDirectory("hone-fm-shell").toFile()
+        try {
+            val subDir = File(tmpRoot, "folder one").apply { mkdirs() }
+            val fileA = File(tmpRoot, "hello|world.txt").apply { writeText("hi") }
+            val scripts = listOf(
+                FileManagerEngine.buildListDirectoryScript(tmpRoot.absolutePath),
+                FileManagerEngine.buildCreateScript(File(tmpRoot, "created_dir").absolutePath, isDirectory = true),
+                FileManagerEngine.buildCreateScript(File(tmpRoot, "created.txt").absolutePath, isDirectory = false),
+                FileManagerEngine.buildRenameScript(fileA.absolutePath, File(tmpRoot, "renamed.txt").absolutePath),
+                FileManagerEngine.buildTransferScript(listOf(File(tmpRoot, "renamed.txt").absolutePath), subDir.absolutePath, move = false),
+                FileManagerEngine.buildChmodScript(File(tmpRoot, "created.txt").absolutePath, "0640"),
+                FileManagerEngine.buildPropertiesScript(tmpRoot.absolutePath),
+                FileManagerEngine.buildDeleteScript(listOf(File(tmpRoot, "created.txt").absolutePath)),
+            )
+            for (s in scripts) {
+                val check = ProcessBuilder("sh", "-n", "-c", s).redirectErrorStream(true).start()
+                val err = check.inputStream.bufferedReader().readText()
+                assertEquals("sh -n failed: $err\nScript:\n$s", 0, check.waitFor())
+            }
+
+            // Run list script against real temp directory.
+            val listProc = ProcessBuilder("sh", "-c", FileManagerEngine.buildListDirectoryScript(tmpRoot.absolutePath))
+                .redirectErrorStream(true)
+                .start()
+            val listLines = listProc.inputStream.bufferedReader().readLines()
+            assertEquals(0, listProc.waitFor())
+            val parsed = FileManagerEngine.parseListDirectoryLines(tmpRoot.absolutePath, listLines)
+            assertTrue("Expected loaded listing, got: $listLines", parsed.loaded)
+            assertEquals(2, parsed.entries.size)
+            assertTrue(parsed.entries.any { it.name == "folder one" && it.isDirectory })
+            assertTrue(parsed.entries.any { it.name == "hello|world.txt" && !it.isDirectory })
+
+            // Protected paths are stripped from delete script.
+            val blocked = FileManagerEngine.buildDeleteScript(listOf("/", "/system", "/storage/emulated/0"))
+            assertTrue(blocked.contains("exit 2"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun zipCompressExtractAndZipSlipGuardWork() {
+        val tmpRoot = Files.createTempDirectory("hone-fm-zip").toFile()
+        try {
+            val srcDir = File(tmpRoot, "src").apply { mkdirs() }
+            File(srcDir, "a.txt").writeText("alpha")
+            val nested = File(srcDir, "nested").apply { mkdirs() }
+            File(nested, "b.txt").writeText("beta")
+
+            val archive = File(tmpRoot, "bundle.zip")
+            val compRes = FileManagerEngine.compressFilesDirect(listOf(srcDir), archive)
+            assertTrue("Compress failed: ${compRes.exceptionOrNull()}", compRes.isSuccess)
+            assertTrue(archive.isFile)
+
+            val outDir = File(tmpRoot, "out")
+            val extRes = FileManagerEngine.extractZipDirect(archive, outDir)
+            assertTrue("Extract failed: ${extRes.exceptionOrNull()}", extRes.isSuccess)
+            assertEquals("alpha", File(outDir, "src/a.txt").readText())
+            assertEquals("beta", File(outDir, "src/nested/b.txt").readText())
+
+            // Craft malicious ZIP containing path traversal entry.
+            val evilZip = File(tmpRoot, "evil.zip")
+            ZipOutputStream(FileOutputStream(evilZip)).use { zos ->
+                zos.putNextEntry(ZipEntry("../escaped.txt"))
+                zos.write("pwn".toByteArray())
+                zos.closeEntry()
+            }
+            val evilOut = File(tmpRoot, "safe_out")
+            val evilRes = FileManagerEngine.extractZipDirect(evilZip, evilOut)
+            assertTrue("Expected ZIP Slip to be blocked", evilRes.isFailure)
+            assertFalse(File(tmpRoot, "escaped.txt").exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun transferScriptQuotesShellMetacharactersSafely() {
+        val tmpRoot = Files.createTempDirectory("hone-fm-inject").toFile()
+        try {
+            val marker = File(tmpRoot, "pwned")
+            // Relative name has no '/' so it is a valid POSIX filename while still triggering command substitution if unquoted.
+            val evilName = "\$(touch pwned).txt"
+            val destDir = File(tmpRoot, "dest").apply { mkdirs() }
+            val existing = File(destDir, evilName).apply { writeText("old") }
+            val srcFile = File(tmpRoot, evilName).apply { writeText("new") }
+            assertTrue(existing.isFile)
+
+            val script = FileManagerEngine.buildTransferScript(listOf(srcFile.absolutePath), destDir.absolutePath, move = false)
+            val syntax = ProcessBuilder("sh", "-n", "-c", script).redirectErrorStream(true).start()
+            val syntaxErr = syntax.inputStream.bufferedReader().readText()
+            assertEquals("sh -n failed: $syntaxErr\n$script", 0, syntax.waitFor())
+
+            val proc = ProcessBuilder("sh", "-c", script)
+                .directory(tmpRoot)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("Expected rc=1 collision exit, got $out", 1, proc.waitFor())
+            assertFalse("Command injection executed!", marker.exists())
+            assertTrue("Expected literal filename in output: $out", out.contains("Already exists: $evilName"))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun parseListDirectoryLinesTreatsFailedEmptyListingAsError() {
+        val failedEmpty = FileManagerEngine.parseListDirectoryLines("/data/data", listOf("FM_DONE|1"))
+        assertFalse(failedEmpty.loaded)
+        assertTrue(failedEmpty.error.contains("Permission denied", ignoreCase = true))
+
+        val partial = FileManagerEngine.parseListDirectoryLines(
+            "/data/local",
+            listOf(
+                "FM_ITEM|regular file|10|1700000000|644|-rw-r--r--|root|root|/data/local/./ok.txt",
+                "FM_DONE|1",
+            ),
+        )
+        assertTrue(partial.loaded)
+        assertEquals(1, partial.entries.size)
+    }
+
+    @Test
+    fun readTextFileHandlesBlankLinesRejectsBinaryAndOversize() = runBlocking {
+        val tmpRoot = Files.createTempDirectory("hone-fm-read").toFile()
+        try {
+            val textFile = File(tmpRoot, "sample.txt").apply { writeText("line1\n\nline3\n") }
+            val textRes = FileManagerEngine.readTextFile(textFile.absolutePath, useShell = false)
+            assertEquals("line1\n\nline3\n", textRes.getOrNull())
+
+            val binFile = File(tmpRoot, "bin.dat").apply { writeBytes(byteArrayOf(0x41, 0x00, 0x42)) }
+            val binRes = FileManagerEngine.readTextFile(binFile.absolutePath, useShell = false)
+            assertTrue(binRes.isFailure)
+
+            val bigFile = File(tmpRoot, "big.txt").apply {
+                writeBytes(ByteArray(FileManagerEngine.MAX_TEXT_EDITOR_BYTES + 1) { 'a'.code.toByte() })
+            }
+            val bigRes = FileManagerEngine.readTextFile(bigFile.absolutePath, useShell = false)
+            assertTrue(bigRes.isFailure)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun extractZipDirectRejectsSymlinkAndNonDirectoryDestination() {
+        val tmpRoot = Files.createTempDirectory("hone-fm-zipdest").toFile()
+        try {
+            val src = File(tmpRoot, "a.txt").apply { writeText("hello") }
+            val archive = File(tmpRoot, "ok.zip")
+            assertTrue(FileManagerEngine.compressFilesDirect(listOf(src), archive).isSuccess)
+
+            val realTarget = File(tmpRoot, "real").apply { mkdirs() }
+            val symDest = File(tmpRoot, "sym_dest")
+            Files.createSymbolicLink(symDest.toPath(), realTarget.toPath())
+            assertTrue(FileManagerEngine.extractZipDirect(archive, symDest).isFailure)
+
+            val fileDest = File(tmpRoot, "not_a_dir").apply { writeText("file") }
+            assertTrue(FileManagerEngine.extractZipDirect(archive, fileDest).isFailure)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun textFileDetectionRecognizesConfigAndCodeFiles() {
+        assertTrue(FileManagerEngine.isLikelyTextFile(FileEntry("build.prop", "/system/build.prop", isDirectory = false)))
+        assertTrue(FileManagerEngine.isLikelyTextFile(FileEntry("hosts", "/system/etc/hosts", isDirectory = false)))
+        assertTrue(FileManagerEngine.isLikelyTextFile(FileEntry("notes.md", "/sdcard/notes.md", isDirectory = false)))
+        assertFalse(FileManagerEngine.isLikelyTextFile(FileEntry("photo.jpg", "/sdcard/photo.jpg", isDirectory = false)))
+        assertFalse(FileManagerEngine.isLikelyTextFile(FileEntry("folder", "/sdcard/folder", isDirectory = true)))
+    }
+}

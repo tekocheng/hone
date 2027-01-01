@@ -17,6 +17,16 @@ import com.dev.hone.data.dexopt.DexoptRuntimeState
 import com.dev.hone.data.dexopt.DexoptTarget
 import com.dev.hone.data.dexopt.SystemCacheStats
 import com.dev.hone.data.dexopt.ThemePreference
+import com.dev.hone.data.files.DirectoryListing
+import com.dev.hone.data.files.FileAccessBackend
+import com.dev.hone.data.files.FileClipboard
+import com.dev.hone.data.files.FileClipboardMode
+import com.dev.hone.data.files.FileEntry
+import com.dev.hone.data.files.FileManagerEngine
+import com.dev.hone.data.files.FileProperties
+import com.dev.hone.data.files.FileSortBy
+import com.dev.hone.data.files.SortOrder
+import com.dev.hone.data.files.StorageVolumeInfo
 import com.dev.hone.data.shell.PrivilegeMode
 import com.dev.hone.data.shell.ShellRunner
 import com.dev.hone.data.shell.ShizukuBridge
@@ -39,13 +49,65 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+enum class HoneTab(val label: String) {
+    OPTIMIZE("Optimize"),
+    CACHES("Caches"),
+    FILES("Files"),
+}
+
+enum class CachesSubTab(val label: String) {
+    APP_CACHES("App Caches"),
+    SYSTEM_CACHES("System Caches"),
+}
+
+data class TextEditorState(
+    val path: String,
+    val fileName: String,
+    val content: String = "",
+    val originalContent: String = "",
+    val loading: Boolean = true,
+    val loadFailed: Boolean = false,
+    val saving: Boolean = false,
+    val error: String = "",
+    val useShell: Boolean = false,
+) {
+    val isDirty: Boolean get() = !loading && !loadFailed && content != originalContent
+}
+
+data class FileManagerUiState(
+    val listing: DirectoryListing = DirectoryListing(),
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val query: String = "",
+    val searchActive: Boolean = false,
+    val sortBy: FileSortBy = FileSortBy.NAME,
+    val sortOrder: SortOrder = SortOrder.ASC,
+    val showHidden: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
+    val clipboard: FileClipboard? = null,
+    val propertiesTarget: FileProperties? = null,
+    val loadingProperties: Boolean = false,
+    val chmodTarget: FileEntry? = null,
+    val renameTarget: FileEntry? = null,
+    val deleteTargets: List<FileEntry> = emptyList(),
+    val showCreateDialog: Boolean = false,
+    val createIsDirectory: Boolean = true,
+    val compressTargets: List<FileEntry> = emptyList(),
+    val extractTarget: FileEntry? = null,
+    val editor: TextEditorState? = null,
+)
+
 data class HoneUiState(
     val setupCompleted: Boolean = false,
     val wizardStep: Int = 0,
+    val activeTab: HoneTab = HoneTab.OPTIMIZE,
+    val cachesSubTab: CachesSubTab = CachesSubTab.APP_CACHES,
     val privilege: PrivilegeMode = PrivilegeMode.NONE,
     val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
     val checkingAccess: Boolean = true,
     val notificationsAllowed: Boolean = true,
+    val hasStoragePermission: Boolean = false,
+    val storageInfo: StorageVolumeInfo? = null,
     val themePref: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = true,
     val mode: DexoptMode = DexoptMode.SPEED_PROFILE,
@@ -58,7 +120,10 @@ data class HoneUiState(
     val showPackagePicker: Boolean = false,
     val cacheStats: SystemCacheStats = SystemCacheStats(),
     val loadingCaches: Boolean = false,
-    val showCacheDialog: Boolean = false,
+    val cleanDalvikSelected: Boolean = true,
+    val cleanResourceSelected: Boolean = false,
+    val cleanPackageSelected: Boolean = false,
+    val showSystemCacheConfirm: Boolean = false,
     val showPostWipeRebootDialog: Boolean = false,
     val postWipeSummary: String = "",
     val isRebooting: Boolean = false,
@@ -68,7 +133,6 @@ data class HoneUiState(
     val selectedCachePackages: Set<String> = emptySet(),
     val includeCodeCache: Boolean = false,
     val appCacheQuery: String = "",
-    val showAppCacheDialog: Boolean = false,
     val pendingAppCacheConfirm: AppCacheConfirmMode? = null,
     val localNotice: String = "",
     val localNoticeIsError: Boolean = false,
@@ -84,12 +148,15 @@ data class HoneUiState(
     val updateError: String = "",
     val updateStatus: String = "",
     val canInstallPackages: Boolean = false,
+    val files: FileManagerUiState = FileManagerUiState(),
 )
 
 class HoneViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val accessJobRef = AtomicReference<Job?>(null)
     private val accessSeq = AtomicLong(0L)
+    private val dirJobRef = AtomicReference<Job?>(null)
+    private val dirSeq = AtomicLong(0L)
     private var lastHandledWipeSeq: Long = DexoptForegroundService.runtimeState.value.wipeSuccessSeq
     private var lastHandledAppCacheSeq: Long = DexoptForegroundService.runtimeState.value.appCacheCleanSeq
     private val updateCheckGen = AtomicLong(0L)
@@ -106,6 +173,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             themePref = readThemePref(),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
             notificationsAllowed = isNotificationPermissionGranted(application),
+            hasStoragePermission = FileManagerEngine.hasDirectStoragePermission(application),
             mode = DexoptMode.entries.firstOrNull { it.name == prefs.getString(KEY_LAST_MODE, null) }
                 ?: DexoptMode.SPEED_PROFILE,
             target = DexoptTarget.entries.firstOrNull { it.name == prefs.getString(KEY_LAST_TARGET, null) }
@@ -116,6 +184,13 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             updateChannel = readUpdateChannel(),
             autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
             canInstallPackages = AppUpdater.canInstallPackages(application),
+            files = FileManagerUiState(
+                showHidden = prefs.getBoolean(KEY_FM_SHOW_HIDDEN, false),
+                sortBy = FileSortBy.entries.firstOrNull { it.name == prefs.getString(KEY_FM_SORT_BY, null) }
+                    ?: FileSortBy.NAME,
+                sortOrder = SortOrder.entries.firstOrNull { it.name == prefs.getString(KEY_FM_SORT_ORDER, null) }
+                    ?: SortOrder.ASC,
+            ),
         ),
     )
     val state: StateFlow<HoneUiState> = _state.asStateFlow()
@@ -125,6 +200,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             AppUpdater.cleanupStaleUpdates(application, deleteVerifiedApk = false)
         }
+        refreshStorageInfo()
         viewModelScope.launch {
             DexoptForegroundService.runtimeState.collect { rt ->
                 val showReboot = rt.wipeSuccessSeq > lastHandledWipeSeq
@@ -139,8 +215,14 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                         postWipeSummary = if (showReboot) rt.wipeSuccessSummary else it.postWipeSummary,
                     )
                 }
-                if (showReboot && _state.value.privilege.hasRoot) refreshCacheStats()
-                if (appCacheDone && _state.value.privilege.hasShell) refreshAppCaches()
+                if (showReboot && _state.value.privilege.hasRoot) {
+                    refreshCacheStats()
+                    refreshStorageInfo()
+                }
+                if (appCacheDone && _state.value.privilege.hasShell) {
+                    refreshAppCaches()
+                    refreshStorageInfo()
+                }
             }
         }
         ShizukuBridge.setOnStateChangedListener {
@@ -155,12 +237,66 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         ShizukuBridge.setOnStateChangedListener(null)
         accessJobRef.getAndSet(null)?.cancel()
+        dirJobRef.getAndSet(null)?.cancel()
         AppUpdater.disconnectActive(activeCheckConnRef)
         updateCheckJob?.cancel()
         downloadCancelled.set(true)
         AppUpdater.disconnectActive(activeUpdateConnRef)
         updateDownloadJob?.cancel()
         super.onCleared()
+    }
+
+    fun selectTab(tab: HoneTab) {
+        _state.update { it.copy(activeTab = tab) }
+        when (tab) {
+            HoneTab.OPTIMIZE -> refreshStorageInfo()
+            HoneTab.CACHES -> {
+                val cur = _state.value
+                if (cur.cachesSubTab == CachesSubTab.APP_CACHES &&
+                    cur.privilege.hasShell &&
+                    !cur.appCacheScan.loaded &&
+                    !cur.scanningAppCaches
+                ) {
+                    refreshAppCaches()
+                } else if (cur.cachesSubTab == CachesSubTab.SYSTEM_CACHES &&
+                    cur.privilege.hasRoot &&
+                    !cur.cacheStats.loaded &&
+                    !cur.loadingCaches
+                ) {
+                    refreshCacheStats()
+                }
+            }
+            HoneTab.FILES -> {
+                refreshStorageInfo()
+                val cur = _state.value
+                if (!cur.files.listing.loaded && !cur.files.loading) {
+                    openDirectory(cur.files.listing.path, clearSelection = false)
+                }
+            }
+        }
+    }
+
+    fun selectCachesSubTab(sub: CachesSubTab) {
+        _state.update { it.copy(cachesSubTab = sub) }
+        val cur = _state.value
+        if (sub == CachesSubTab.APP_CACHES && cur.privilege.hasShell && !cur.appCacheScan.loaded && !cur.scanningAppCaches) {
+            refreshAppCaches()
+        } else if (sub == CachesSubTab.SYSTEM_CACHES && cur.privilege.hasRoot && !cur.cacheStats.loaded && !cur.loadingCaches) {
+            refreshCacheStats()
+        }
+    }
+
+    fun refreshStorageInfo() {
+        val granted = FileManagerEngine.hasDirectStoragePermission(getApplication())
+        val prevGranted = _state.value.hasStoragePermission
+        _state.update { it.copy(hasStoragePermission = granted) }
+        viewModelScope.launch {
+            val info = withContext(Dispatchers.IO) { FileManagerEngine.readInternalStorageInfo() }
+            _state.update { it.copy(storageInfo = info) }
+            if (granted && !prevGranted && _state.value.activeTab == HoneTab.FILES) {
+                openDirectory(_state.value.files.listing.path, clearSelection = false)
+            }
+        }
     }
 
     private fun readExcludedCachePackages(): Set<String> =
@@ -427,6 +563,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     shizukuStatus = shz,
                     checkingAccess = false,
                     notificationsAllowed = isNotificationPermissionGranted(getApplication()),
+                    hasStoragePermission = FileManagerEngine.hasDirectStoragePermission(getApplication()),
                     cacheStats = if (priv.hasRoot) it.cacheStats else SystemCacheStats(),
                     appCacheScan = if (priv.hasShell && it.appCacheScan.rootScanned == priv.hasRoot) it.appCacheScan else AppCacheScanResult(),
                     selectedCachePackages = if (priv.hasShell && it.appCacheScan.rootScanned == priv.hasRoot) it.selectedCachePackages else emptySet(),
@@ -437,6 +574,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             if (priv.hasRoot) refreshCacheStats()
             if (priv.hasShell && _state.value.target == DexoptTarget.SINGLE_APP && _state.value.packages.isEmpty()) {
                 loadUserPackages()
+            }
+            if (_state.value.activeTab == HoneTab.FILES) {
+                openDirectory(_state.value.files.listing.path, clearSelection = false)
             }
         }
         accessJobRef.getAndSet(job)?.cancel()
@@ -525,6 +665,20 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSystemCacheTargets(dalvik: Boolean, resource: Boolean, packageCache: Boolean) {
+        _state.update {
+            it.copy(
+                cleanDalvikSelected = dalvik,
+                cleanResourceSelected = resource,
+                cleanPackageSelected = packageCache,
+            )
+        }
+    }
+
+    fun setShowSystemCacheConfirm(show: Boolean) {
+        _state.update { it.copy(showSystemCacheConfirm = show) }
+    }
+
     fun refreshAppCaches() {
         val cur = _state.value
         if (cur.scanningAppCaches || cur.runtime.isRunning) return
@@ -559,13 +713,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     scanningAppCaches = false,
                 )
             }
-        }
-    }
-
-    fun setShowAppCacheDialog(show: Boolean) {
-        _state.update { it.copy(showAppCacheDialog = show) }
-        if (show && _state.value.privilege.hasShell && !_state.value.appCacheScan.loaded && !_state.value.scanningAppCaches) {
-            refreshAppCaches()
         }
     }
 
@@ -632,7 +779,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmCleanAppCaches() {
         val cur = _state.value
         val mode = cur.pendingAppCacheConfirm ?: return
-        _state.update { it.copy(pendingAppCacheConfirm = null, showAppCacheDialog = false, localNotice = "") }
+        _state.update { it.copy(pendingAppCacheConfirm = null, localNotice = "") }
         if (cur.runtime.isRunning) return
         if (!cur.privilege.hasShell) {
             _state.update { it.copy(localNotice = "Root or Shizuku is required to clean app caches.", localNoticeIsError = true) }
@@ -709,13 +856,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         DexoptForegroundService.cancelDexopt(getApplication())
     }
 
-    fun setShowCacheDialog(show: Boolean) {
-        _state.update { it.copy(showCacheDialog = show) }
-        if (show && _state.value.privilege.hasRoot && !_state.value.cacheStats.loaded) {
-            refreshCacheStats()
-        }
-    }
-
     fun dismissPostWipeRebootDialog() {
         _state.update { it.copy(showPostWipeRebootDialog = false, postWipeSummary = "") }
     }
@@ -738,14 +878,18 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun wipeSystemCachesConfirmed(dalvik: Boolean, resource: Boolean, packageCache: Boolean) {
-        _state.update { it.copy(showCacheDialog = false, localNotice = "") }
-        if (_state.value.runtime.isRunning) return
+    fun wipeSystemCachesConfirmed() {
+        val cur = _state.value
+        val dalvik = cur.cleanDalvikSelected
+        val resource = cur.cleanResourceSelected
+        val packageCache = cur.cleanPackageSelected
+        _state.update { it.copy(showSystemCacheConfirm = false, localNotice = "") }
+        if (cur.runtime.isRunning) return
         if (!dalvik && !resource && !packageCache) {
             _state.update { it.copy(localNotice = "Select at least one cache target.", localNoticeIsError = true) }
             return
         }
-        if (!_state.value.privilege.hasRoot) {
+        if (!cur.privilege.hasRoot) {
             _state.update { it.copy(localNotice = "Root access is required to clear system caches.", localNoticeIsError = true) }
             return
         }
@@ -765,6 +909,562 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(localNotice = "") }
     }
 
+    // --- File Manager ---
+
+    private fun useShellForCurrentDir(): Boolean {
+        val cur = _state.value
+        return cur.files.listing.backend == FileAccessBackend.SHELL ||
+            (!FileManagerEngine.isUnderInternalStorage(cur.files.listing.path) && cur.privilege.hasShell) ||
+            (!cur.hasStoragePermission && cur.privilege.hasShell)
+    }
+
+    fun openDirectory(path: String, clearSelection: Boolean = true) {
+        val target = runCatching { FileManagerEngine.normalizePath(path) }.getOrDefault(FileManagerEngine.INTERNAL_STORAGE_PATH)
+        val seq = dirSeq.incrementAndGet()
+        val job = viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    files = it.files.copy(
+                        loading = true,
+                        selectedPaths = if (clearSelection) emptySet() else it.files.selectedPaths,
+                        query = if (clearSelection) "" else it.files.query,
+                        searchActive = if (clearSelection) false else it.files.searchActive,
+                    ),
+                )
+            }
+            val cur = _state.value
+            val listing = FileManagerEngine.listDirectory(
+                path = target,
+                hasShell = cur.privilege.hasShell,
+                hasDirectStorage = FileManagerEngine.hasDirectStoragePermission(getApplication()),
+            )
+            if (seq != dirSeq.get()) return@launch
+            _state.update {
+                it.copy(
+                    files = it.files.copy(
+                        listing = listing,
+                        loading = false,
+                        selectedPaths = if (clearSelection) emptySet() else it.files.selectedPaths.intersect(listing.entries.map { e -> e.path }.toSet()),
+                    ),
+                )
+            }
+        }
+        dirJobRef.getAndSet(job)?.cancel()
+    }
+
+    fun refreshCurrentDirectory() {
+        refreshStorageInfo()
+        openDirectory(_state.value.files.listing.path, clearSelection = false)
+    }
+
+    fun navigateUpDirectory(): Boolean {
+        val cur = _state.value
+        val path = FileManagerEngine.normalizePath(cur.files.listing.path)
+        if (path == "/") return false
+        if (!cur.privilege.hasShell && path == FileManagerEngine.INTERNAL_STORAGE_PATH) return false
+        openDirectory(FileManagerEngine.parentPath(path))
+        return true
+    }
+
+    fun onFileEntryClick(entry: FileEntry) {
+        val fm = _state.value.files
+        if (fm.selectedPaths.isNotEmpty()) {
+            toggleFileSelection(entry.path)
+            return
+        }
+        if (entry.isDirectory) {
+            openDirectory(entry.path)
+            return
+        }
+        if (entry.isSymlink) {
+            val useShell = useShellForCurrentDir()
+            viewModelScope.launch {
+                val isDir = FileManagerEngine.resolvesToDirectory(entry.path, useShell)
+                if (isDir) {
+                    openDirectory(entry.path)
+                } else {
+                    openRegularFile(entry)
+                }
+            }
+            return
+        }
+        openRegularFile(entry)
+    }
+
+    private fun openRegularFile(entry: FileEntry) {
+        when {
+            entry.extension == "zip" -> openExtractDialog(entry)
+            FileManagerEngine.isLikelyTextFile(entry) -> openTextEditor(entry)
+            else -> openOrShareFile(entry, share = false)
+        }
+    }
+
+    fun toggleFileSelection(path: String) {
+        _state.update { st ->
+            val cur = st.files.selectedPaths
+            val next = if (path in cur) cur - path else cur + path
+            st.copy(files = st.files.copy(selectedPaths = next))
+        }
+    }
+
+    fun selectAllVisibleFiles(paths: List<String>) {
+        _state.update { st ->
+            st.copy(files = st.files.copy(selectedPaths = paths.toSet()))
+        }
+    }
+
+    fun clearFileSelection() {
+        _state.update { st ->
+            st.copy(files = st.files.copy(selectedPaths = emptySet()))
+        }
+    }
+
+    fun setFileSearchActive(active: Boolean) {
+        _state.update { st ->
+            st.copy(files = st.files.copy(searchActive = active, query = if (active) st.files.query else ""))
+        }
+    }
+
+    fun updateFileQuery(query: String) {
+        _state.update { st ->
+            st.copy(files = st.files.copy(query = query))
+        }
+    }
+
+    fun setFileSort(sortBy: FileSortBy, order: SortOrder) {
+        prefs.edit()
+            .putString(KEY_FM_SORT_BY, sortBy.name)
+            .putString(KEY_FM_SORT_ORDER, order.name)
+            .apply()
+        _state.update { st ->
+            st.copy(files = st.files.copy(sortBy = sortBy, sortOrder = order))
+        }
+    }
+
+    fun toggleShowHiddenFiles() {
+        val next = !_state.value.files.showHidden
+        prefs.edit().putBoolean(KEY_FM_SHOW_HIDDEN, next).apply()
+        _state.update { st -> st.copy(files = st.files.copy(showHidden = next)) }
+    }
+
+    fun stageFileClipboard(mode: FileClipboardMode, paths: List<String>) {
+        if (paths.isEmpty()) return
+        _state.update { st ->
+            st.copy(
+                files = st.files.copy(
+                    clipboard = FileClipboard(mode = mode, sourcePaths = paths),
+                    selectedPaths = emptySet(),
+                ),
+                localNotice = "${paths.size} item(s) ready to ${mode.label.lowercase()}. Navigate to destination and tap Paste.",
+                localNoticeIsError = false,
+            )
+        }
+    }
+
+    fun clearFileClipboard() {
+        _state.update { st -> st.copy(files = st.files.copy(clipboard = null)) }
+    }
+
+    private fun <T> runFileOp(
+        defaultError: String,
+        beforeStart: (FileManagerUiState) -> FileManagerUiState = { it },
+        action: suspend () -> Result<T>,
+        onSuccess: (HoneUiState, T) -> HoneUiState,
+    ) {
+        if (_state.value.files.busy) return
+        _state.update {
+            it.copy(files = beforeStart(it.files).copy(busy = true), localNotice = "")
+        }
+        viewModelScope.launch {
+            action().onSuccess { value ->
+                _state.update { st ->
+                    val next = onSuccess(st, value)
+                    next.copy(
+                        files = next.files.copy(busy = false),
+                        localNoticeIsError = false,
+                    )
+                }
+                refreshCurrentDirectory()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        files = it.files.copy(busy = false),
+                        localNotice = err.message ?: defaultError,
+                        localNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun pasteClipboardHere() {
+        val cur = _state.value
+        val clip = cur.files.clipboard ?: return
+        val destDir = cur.files.listing.path
+        val useShell = useShellForCurrentDir() ||
+            clip.sourcePaths.any { !FileManagerEngine.isUnderInternalStorage(it) }
+        val isMove = clip.mode == FileClipboardMode.MOVE
+        runFileOp(
+            defaultError = "Transfer failed.",
+            action = {
+                FileManagerEngine.copyOrMoveEntries(
+                    sourcePaths = clip.sourcePaths,
+                    destDir = destDir,
+                    move = isMove,
+                    useShell = useShell,
+                )
+            },
+            onSuccess = { st, count ->
+                st.copy(
+                    files = st.files.copy(clipboard = null),
+                    localNotice = "${if (isMove) "Moved" else "Copied"} $count item(s).",
+                )
+            },
+        )
+    }
+
+    fun openCreateDialog(isDirectory: Boolean) {
+        _state.update { st ->
+            st.copy(files = st.files.copy(showCreateDialog = true, createIsDirectory = isDirectory))
+        }
+    }
+
+    fun dismissCreateDialog() {
+        _state.update { st -> st.copy(files = st.files.copy(showCreateDialog = false)) }
+    }
+
+    fun confirmCreateEntry(name: String, isDirectory: Boolean) {
+        val cur = _state.value
+        val cleanName = name.trim()
+        val parentDir = cur.files.listing.path
+        val useShell = useShellForCurrentDir()
+        runFileOp(
+            defaultError = "Create failed.",
+            beforeStart = { it.copy(showCreateDialog = false) },
+            action = { FileManagerEngine.createEntry(parentDir, cleanName, isDirectory, useShell) },
+            onSuccess = { st, _ ->
+                st.copy(localNotice = "Created ${if (isDirectory) "folder" else "file"} '$cleanName'.")
+            },
+        )
+    }
+
+    fun openRenameDialog(entry: FileEntry) {
+        _state.update { st -> st.copy(files = st.files.copy(renameTarget = entry)) }
+    }
+
+    fun dismissRenameDialog() {
+        _state.update { st -> st.copy(files = st.files.copy(renameTarget = null)) }
+    }
+
+    fun confirmRenameEntry(newName: String) {
+        val cur = _state.value
+        val target = cur.files.renameTarget ?: return
+        val cleanName = newName.trim()
+        val useShell = useShellForCurrentDir()
+        runFileOp(
+            defaultError = "Rename failed.",
+            beforeStart = { it.copy(renameTarget = null) },
+            action = { FileManagerEngine.renameEntry(target.path, cleanName, useShell) },
+            onSuccess = { st, _ ->
+                st.copy(localNotice = "Renamed to '$cleanName'.")
+            },
+        )
+    }
+
+    fun requestDeleteEntries(entries: List<FileEntry>) {
+        if (entries.isEmpty()) return
+        _state.update { st -> st.copy(files = st.files.copy(deleteTargets = entries)) }
+    }
+
+    fun dismissDeleteDialog() {
+        _state.update { st -> st.copy(files = st.files.copy(deleteTargets = emptyList())) }
+    }
+
+    fun confirmDeleteEntries() {
+        val cur = _state.value
+        val targets = cur.files.deleteTargets
+        if (targets.isEmpty()) return
+        val useShell = useShellForCurrentDir()
+        val deletedSet = targets.map { it.path }.toSet()
+        runFileOp(
+            defaultError = "Delete failed.",
+            beforeStart = { it.copy(deleteTargets = emptyList()) },
+            action = { FileManagerEngine.deleteEntries(targets.map { it.path }, useShell) },
+            onSuccess = { st, count ->
+                val nextClip = st.files.clipboard?.let { clip ->
+                    val rem = clip.sourcePaths.filterNot { it in deletedSet }
+                    if (rem.isEmpty()) null else clip.copy(sourcePaths = rem)
+                }
+                st.copy(
+                    files = st.files.copy(selectedPaths = emptySet(), clipboard = nextClip),
+                    localNotice = "Deleted $count item(s).",
+                )
+            },
+        )
+    }
+
+    fun openPropertiesDialog(entry: FileEntry) {
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    propertiesTarget = FileProperties(entry = entry, backend = it.files.listing.backend),
+                    loadingProperties = true,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val props = FileManagerEngine.readProperties(entry, hasShell = _state.value.privilege.hasShell)
+            _state.update {
+                if (it.files.propertiesTarget?.entry?.path == entry.path) {
+                    it.copy(files = it.files.copy(propertiesTarget = props, loadingProperties = false))
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun dismissPropertiesDialog() {
+        _state.update { it.copy(files = it.files.copy(propertiesTarget = null, loadingProperties = false)) }
+    }
+
+    fun openChmodDialog(entry: FileEntry) {
+        _state.update { it.copy(files = it.files.copy(chmodTarget = entry)) }
+    }
+
+    fun dismissChmodDialog() {
+        _state.update { it.copy(files = it.files.copy(chmodTarget = null)) }
+    }
+
+    fun confirmChmod(octalMode: String) {
+        val cur = _state.value
+        val target = cur.files.chmodTarget ?: return
+        val useShell = cur.privilege.hasShell
+        runFileOp(
+            defaultError = "chmod failed.",
+            beforeStart = { it.copy(chmodTarget = null) },
+            action = { FileManagerEngine.chmodEntry(target.path, octalMode, useShell) },
+            onSuccess = { st, _ ->
+                st.copy(localNotice = "Permissions for '${target.name}' updated to $octalMode.")
+            },
+        )
+    }
+
+    fun openCompressDialog(entries: List<FileEntry>) {
+        if (entries.isEmpty()) return
+        _state.update { it.copy(files = it.files.copy(compressTargets = entries)) }
+    }
+
+    fun dismissCompressDialog() {
+        _state.update { it.copy(files = it.files.copy(compressTargets = emptyList())) }
+    }
+
+    fun confirmCompressToZip(archiveName: String) {
+        val cur = _state.value
+        val targets = cur.files.compressTargets
+        if (targets.isEmpty()) return
+        val destDir = cur.files.listing.path
+        val useShell = useShellForCurrentDir()
+        runFileOp(
+            defaultError = "Compression failed.",
+            beforeStart = { it.copy(compressTargets = emptyList()) },
+            action = {
+                FileManagerEngine.compressToZip(
+                    context = getApplication(),
+                    sourcePaths = targets.map { it.path },
+                    destDir = destDir,
+                    archiveName = archiveName.trim(),
+                    useShell = useShell,
+                )
+            },
+            onSuccess = { st, outPath ->
+                st.copy(
+                    files = st.files.copy(selectedPaths = emptySet()),
+                    localNotice = "Created archive '${outPath.substringAfterLast('/')}'.",
+                )
+            },
+        )
+    }
+
+    fun openExtractDialog(entry: FileEntry) {
+        _state.update { it.copy(files = it.files.copy(extractTarget = entry)) }
+    }
+
+    fun dismissExtractDialog() {
+        _state.update { it.copy(files = it.files.copy(extractTarget = null)) }
+    }
+
+    fun confirmExtractZip(extractToSubfolder: Boolean) {
+        val cur = _state.value
+        val target = cur.files.extractTarget ?: return
+        val destDir = if (extractToSubfolder) {
+            val rawFolder = target.name.removeSuffix(".zip").removeSuffix(".ZIP")
+            val folderName = rawFolder.takeIf { FileManagerEngine.isValidEntryName(it) } ?: "extracted"
+            FileManagerEngine.childPath(cur.files.listing.path, folderName)
+        } else {
+            cur.files.listing.path
+        }
+        val useShell = useShellForCurrentDir()
+        runFileOp(
+            defaultError = "Extraction failed.",
+            beforeStart = { it.copy(extractTarget = null) },
+            action = {
+                FileManagerEngine.extractZip(
+                    context = getApplication(),
+                    zipPath = target.path,
+                    destDir = destDir,
+                    useShell = useShell,
+                )
+            },
+            onSuccess = { st, count ->
+                st.copy(localNotice = "Extracted $count entry(s) from '${target.name}'.")
+            },
+        )
+    }
+
+    fun openTextEditor(entry: FileEntry) {
+        val useShell = useShellForCurrentDir()
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    editor = TextEditorState(
+                        path = entry.path,
+                        fileName = entry.name,
+                        loading = true,
+                        loadFailed = false,
+                        useShell = useShell,
+                    ),
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val res = FileManagerEngine.readTextFile(entry.path, useShell)
+            res.onSuccess { text ->
+                _state.update { st ->
+                    val ed = st.files.editor ?: return@update st
+                    if (ed.path != entry.path) return@update st
+                    st.copy(
+                        files = st.files.copy(
+                            editor = ed.copy(
+                                content = text,
+                                originalContent = text,
+                                loading = false,
+                                loadFailed = false,
+                                error = "",
+                            ),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    val ed = st.files.editor ?: return@update st
+                    if (ed.path != entry.path) return@update st
+                    st.copy(
+                        files = st.files.copy(
+                            editor = ed.copy(
+                                loading = false,
+                                loadFailed = true,
+                                error = err.message ?: "Could not open file.",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateEditorContent(text: String) {
+        _state.update { st ->
+            val ed = st.files.editor ?: return@update st
+            st.copy(files = st.files.copy(editor = ed.copy(content = text, error = "")))
+        }
+    }
+
+    fun saveTextEditor() {
+        val ed = _state.value.files.editor ?: return
+        if (ed.loading || ed.loadFailed || ed.saving) return
+        val savedContent = ed.content
+        _state.update { st ->
+            st.copy(files = st.files.copy(editor = ed.copy(saving = true, error = "")))
+        }
+        viewModelScope.launch {
+            val res = FileManagerEngine.writeTextFile(
+                context = getApplication(),
+                path = ed.path,
+                content = savedContent,
+                useShell = ed.useShell,
+            )
+            res.onSuccess {
+                _state.update { st ->
+                    val curEd = st.files.editor ?: return@update st
+                    if (curEd.path != ed.path) return@update st
+                    st.copy(
+                        files = st.files.copy(
+                            editor = curEd.copy(
+                                originalContent = savedContent,
+                                saving = false,
+                                error = "",
+                            ),
+                        ),
+                        localNotice = "Saved '${ed.fileName}'.",
+                        localNoticeIsError = false,
+                    )
+                }
+                refreshCurrentDirectory()
+            }.onFailure { err ->
+                _state.update { st ->
+                    val curEd = st.files.editor ?: return@update st
+                    if (curEd.path != ed.path) return@update st
+                    st.copy(
+                        files = st.files.copy(
+                            editor = curEd.copy(
+                                saving = false,
+                                error = err.message ?: "Could not save file.",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeTextEditor() {
+        _state.update { st -> st.copy(files = st.files.copy(editor = null)) }
+    }
+
+    fun openOrShareFile(entry: FileEntry, share: Boolean) {
+        val useShell = useShellForCurrentDir() || !FileManagerEngine.isUnderInternalStorage(entry.path)
+        viewModelScope.launch {
+            val res = FileManagerEngine.launchOpenOrShare(
+                context = getApplication(),
+                path = entry.path,
+                share = share,
+                useShell = useShell,
+            )
+            res.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        localNotice = err.message ?: if (share) "Could not share file." else "No app available to open this file.",
+                        localNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun openAllFilesAccessSettings() {
+        runCatching {
+            getApplication<Application>().startActivity(FileManagerEngine.buildManageAllFilesIntent(getApplication()))
+        }.onFailure { err ->
+            _state.update {
+                it.copy(
+                    localNotice = err.message ?: "Could not open storage permission settings.",
+                    localNoticeIsError = true,
+                )
+            }
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "hone_prefs"
         private const val KEY_SETUP_DONE = "setup_completed"
@@ -779,6 +1479,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_APP_CACHE_INCLUDE_CODE = "app_cache_include_code"
         private const val KEY_UPDATE_CHANNEL = "update_channel"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_FM_SHOW_HIDDEN = "fm_show_hidden"
+        private const val KEY_FM_SORT_BY = "fm_sort_by"
+        private const val KEY_FM_SORT_ORDER = "fm_sort_order"
 
         fun isNotificationPermissionGranted(context: Context): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
