@@ -12,6 +12,15 @@ data class ChangelogRelease(
 object AppChangelog {
     val releases: List<ChangelogRelease> = listOf(
         ChangelogRelease(
+            version = "1.0.4",
+            date = "2027-01-02",
+            changes = listOf(
+                "Added zero-config automatic FCM push update notifications (hone_app_stable and hone_app_ci) following the existing release channel and auto-update switch.",
+                "Added tap-to-open Update dialog handling from push notifications (cold start and singleTop resume) with version/channel filtering and duplicate-tag deduplication.",
+                "Kept FOSS/local builds working cleanly when google-services.json is absent.",
+            ),
+        ),
+        ChangelogRelease(
             version = "1.0.3",
             date = "2027-01-02",
             changes = listOf(

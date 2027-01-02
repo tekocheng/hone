@@ -51,6 +51,14 @@
                 android:value="Runs user-initiated ART dexopt compilation with a cancellable progress notification." />
         </service>
 
+        <service
+            android:name=".data.updater.HoneMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

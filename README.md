@@ -64,6 +64,7 @@ Hone checks GitHub Releases directly over HTTPS with selectable **Stable** and *
 
 - Enforces HTTPS with host-allowlisted redirects (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
 - Caps APK downloads at 50 MiB, verifies the streaming SHA-256 checksum against the release `.sha256` asset before staging into `filesDir`, and launches the Android package installer via `FileProvider`.
+- Optional zero-config FCM update push (`hone_app_stable` / `hone_app_ci`) automatically activates behind the existing auto-update toggle when `app/google-services.json` (via `HONE_GOOGLE_SERVICES_JSON_BASE64`) and Google Play Services are available; builds without Firebase config still compile cleanly.
 - Compatible with [Obtainium](https://github.com/ImranR98/Obtainium) tracking `https://github.com/tekocheng/hone`.
 
 ---

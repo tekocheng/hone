@@ -1,6 +1,7 @@
 package com.dev.hone
 
 import android.Manifest
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dev.hone.data.dexopt.ThemePreference
+import com.dev.hone.data.updater.PushManager
 import com.dev.hone.ui.HoneRoot
 import com.dev.hone.ui.HoneViewModel
 import com.dev.hone.ui.theme.HoneTheme
@@ -42,6 +44,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         startAfterNotifPrompt = savedInstanceState?.getBoolean(KEY_START_AFTER_NOTIF) == true
+        handleUpdateIntent(intent)
         enableEdgeToEdge()
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -81,9 +84,22 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(KEY_START_AFTER_NOTIF, startAfterNotifPrompt)
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.onAppResumed()
+    }
+
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(PushManager.EXTRA_OPEN_UPDATE, false) == true) {
+            intent.removeExtra(PushManager.EXTRA_OPEN_UPDATE)
+            viewModel.openUpdatesFromNotification()
+        }
     }
 
     private fun requestStorageAccess() {

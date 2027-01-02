@@ -37,6 +37,7 @@ import com.dev.hone.data.shell.ShizukuBridge
 import com.dev.hone.data.shell.ShizukuStatus
 import com.dev.hone.data.updater.AppUpdater
 import com.dev.hone.data.updater.AvailableUpdate
+import com.dev.hone.data.updater.PushManager
 import com.dev.hone.data.updater.UpdateChannel
 import com.dev.hone.service.DexoptForegroundService
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +87,6 @@ data class FileManagerUiState(
     val zipContext: ZipBrowseContext? = null,
     val loading: Boolean = false,
     val busy: Boolean = false,
-    val navigationDirection: Int = 0,
     val query: String = "",
     val searchActive: Boolean = false,
     val sortBy: FileSortBy = FileSortBy.NAME,
@@ -218,6 +218,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         DexoptForegroundService.ensureChannels(application)
+        PushManager.ensureChannel(application)
         viewModelScope.launch(Dispatchers.IO) {
             AppUpdater.cleanupStaleUpdates(application, deleteVerifiedApk = false)
         }
@@ -250,6 +251,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             refreshAccess(forceRootProbe = false)
         }
         refreshAccess(forceRootProbe = true)
+        syncPushRegistration()
         if (_state.value.autoCheckUpdates) {
             checkForUpdates(silent = true)
         }
@@ -346,6 +348,20 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun syncPushRegistration() {
+        viewModelScope.launch {
+            PushManager.syncRegistration(getApplication())
+        }
+    }
+
+    fun openUpdatesFromNotification() {
+        PushManager.cancelUpdateNotification(getApplication())
+        setShowUpdateDialog(true)
+        if (!_state.value.checkingUpdate && !_state.value.downloadingUpdate) {
+            checkForUpdates(silent = false)
+        }
+    }
+
     fun selectUpdateChannel(channel: UpdateChannel) {
         if (_state.value.updateChannel == channel) return
         prefs.edit().putString(KEY_UPDATE_CHANNEL, channel.name).apply()
@@ -359,12 +375,14 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 updateStatus = "",
             )
         }
+        syncPushRegistration()
         checkForUpdates(silent = false)
     }
 
     fun setAutoCheckUpdates(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
         _state.update { it.copy(autoCheckUpdates = enabled) }
+        syncPushRegistration()
     }
 
     fun checkForUpdates(silent: Boolean) {
@@ -391,6 +409,8 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             if (updateCheckGen.get() != gen) return@launch
             result.onSuccess { update ->
                 if (update == null && !_state.value.downloadingUpdate) {
+                    PushManager.clearNotifiedTag(getApplication())
+                    PushManager.cancelUpdateNotification(getApplication())
                     viewModelScope.launch(Dispatchers.IO) {
                         AppUpdater.cleanupStaleUpdates(getApplication(), deleteVerifiedApk = true)
                     }
@@ -570,6 +590,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     fun completeSetupWizard() {
         prefs.edit().putBoolean(KEY_SETUP_DONE, true).apply()
         _state.update { it.copy(setupCompleted = true, wizardStep = 0) }
+        syncPushRegistration()
         refreshAccess(forceRootProbe = false)
     }
 
@@ -961,17 +982,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         folderScrollPositions[path] ?: (0 to 0)
     }
 
-    private fun inferNavDirection(fromPath: String, toPath: String): Int {
-        if (fromPath == toPath) return 0
-        val fromPrefix = if (fromPath == "/") "/" else "$fromPath/"
-        val toPrefix = if (toPath == "/") "/" else "$toPath/"
-        return when {
-            toPath.startsWith(fromPrefix) -> 1
-            fromPath.startsWith(toPrefix) -> -1
-            else -> 0
-        }
-    }
-
     private fun cleanupStagedZipIfUnused(ctx: ZipBrowseContext?, remainingTabs: List<FileBrowserTab>) {
         if (ctx == null || !ctx.isStagedCopy || ctx.resolvedLocalPath.isNullOrBlank()) return
         if (remainingTabs.none { it.zipContext?.resolvedLocalPath == ctx.resolvedLocalPath }) {
@@ -1011,7 +1021,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 activeTabId = newTab.id,
             )
         }
-        openDirectory(targetPath, clearSelection = true, navDirection = 0, switchingTab = true)
+        openDirectory(targetPath, clearSelection = true, switchingTab = true)
     }
 
     private fun loadTabContent(tab: FileBrowserTab) {
@@ -1025,11 +1035,10 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 existingLocalPath = zip.resolvedLocalPath,
                 existingIsStaged = zip.isStagedCopy,
                 clearSelection = true,
-                navDirection = 0,
                 switchingTab = true,
             )
         } else {
-            openDirectory(tab.path, clearSelection = true, navDirection = 0, switchingTab = true)
+            openDirectory(tab.path, clearSelection = true, switchingTab = true)
         }
     }
 
@@ -1076,7 +1085,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     fun openDirectory(
         path: String,
         clearSelection: Boolean = true,
-        navDirection: Int? = null,
         switchingTab: Boolean = false,
     ) {
         val target = runCatching { FileManagerEngine.normalizePath(path) }.getOrDefault(FileManagerEngine.INTERNAL_STORAGE_PATH)
@@ -1087,8 +1095,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             val otherTabs = snapBefore.tabs.filterNot { it.id == activeId }
             cleanupStagedZipIfUnused(prevZip, otherTabs)
         }
-        val prevPath = if (prevZip != null) FileManagerEngine.parentPath(prevZip.archivePath) else snapBefore.listing.path
-        val dir = navDirection ?: if (prevZip != null) -1 else inferNavDirection(prevPath, target)
         val seq = dirSeq.incrementAndGet()
         val job = viewModelScope.launch {
             if (seq != dirSeq.get()) return@launch
@@ -1125,7 +1131,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     zipContext = null,
                     listing = listing,
                     loading = false,
-                    navigationDirection = dir,
                     selectedPaths = if (clearSelection) emptySet() else it.selectedPaths.intersect(listing.entries.map { e -> e.path }.toSet()),
                 )
             }
@@ -1145,21 +1150,12 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             existingLocalPath = null,
             existingIsStaged = false,
             clearSelection = true,
-            navDirection = 1,
         )
     }
 
-    fun openZipInnerDirectory(innerPath: String, navDirection: Int? = null) {
+    fun openZipInnerDirectory(innerPath: String) {
         val zip = _filesState.value.zipContext ?: return
         val cleanTarget = FileManagerEngine.sanitizeZipEntryPath(innerPath).orEmpty()
-        val dir = navDirection ?: when {
-            cleanTarget == zip.innerPath -> 0
-            zip.innerPath.isEmpty() && cleanTarget.isNotEmpty() -> 1
-            cleanTarget.isEmpty() && zip.innerPath.isNotEmpty() -> -1
-            cleanTarget.startsWith("${zip.innerPath}/") -> 1
-            zip.innerPath.startsWith("$cleanTarget/") -> -1
-            else -> 0
-        }
         openZipDirectoryInternal(
             archivePath = zip.archivePath,
             archiveName = zip.archiveName,
@@ -1168,7 +1164,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             existingLocalPath = zip.resolvedLocalPath,
             existingIsStaged = zip.isStagedCopy,
             clearSelection = true,
-            navDirection = dir,
         )
     }
 
@@ -1180,7 +1175,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         existingLocalPath: String?,
         existingIsStaged: Boolean,
         clearSelection: Boolean,
-        navDirection: Int,
         switchingTab: Boolean = false,
     ) {
         val snapBefore = _filesState.value
@@ -1245,7 +1239,6 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     zipContext = resolvedCtx,
                     listing = listing,
                     loading = false,
-                    navigationDirection = navDirection,
                     selectedPaths = if (clearSelection) emptySet() else it.selectedPaths.intersect(listing.entries.map { e -> e.path }.toSet()),
                 )
             }
@@ -1255,7 +1248,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeZipArchive() {
         val zip = _filesState.value.zipContext ?: return
-        openDirectory(FileManagerEngine.parentPath(zip.archivePath), clearSelection = true, navDirection = -1)
+        openDirectory(FileManagerEngine.parentPath(zip.archivePath), clearSelection = true)
     }
 
     fun refreshActiveWorkspace() {
@@ -1269,6 +1262,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         refreshNotificationStatus()
         refreshInstallPermission()
         refreshStorageInfo()
+        if (PushManager.needsSync(getApplication())) {
+            syncPushRegistration()
+        }
         val fm = _filesState.value
         if (_state.value.activeTab == HoneTab.FILES &&
             fm.listing.loaded &&
@@ -1277,7 +1273,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             !fm.loading &&
             !fm.busy
         ) {
-            openDirectory(fm.listing.path, clearSelection = false, navDirection = 0)
+            openDirectory(fm.listing.path, clearSelection = false)
         }
     }
 
@@ -1293,10 +1289,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 existingLocalPath = zip.resolvedLocalPath,
                 existingIsStaged = zip.isStagedCopy,
                 clearSelection = false,
-                navDirection = 0,
             )
         } else {
-            openDirectory(_filesState.value.listing.path, clearSelection = false, navDirection = 0)
+            openDirectory(_filesState.value.listing.path, clearSelection = false)
         }
     }
 
@@ -1307,7 +1302,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 closeZipArchive()
             } else {
                 val parentInner = zip.innerPath.substringBeforeLast('/', "")
-                openZipInnerDirectory(parentInner, navDirection = -1)
+                openZipInnerDirectory(parentInner)
             }
             return true
         }
@@ -1315,7 +1310,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         val path = FileManagerEngine.normalizePath(_filesState.value.listing.path)
         if (path == "/") return false
         if (!cur.privilege.hasShell && path == FileManagerEngine.INTERNAL_STORAGE_PATH) return false
-        openDirectory(FileManagerEngine.parentPath(path), navDirection = -1)
+        openDirectory(FileManagerEngine.parentPath(path))
         return true
     }
 
@@ -1327,7 +1322,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (fm.zipContext != null) {
             if (entry.isDirectory) {
-                openZipInnerDirectory(entry.path, navDirection = 1)
+                openZipInnerDirectory(entry.path)
             } else if (FileManagerEngine.isLikelyTextFile(entry)) {
                 openZipTextEntry(entry)
             } else {
@@ -1336,7 +1331,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (entry.isDirectory) {
-            openDirectory(entry.path, navDirection = 1)
+            openDirectory(entry.path)
             return
         }
         if (entry.isSymlink) {
@@ -1344,7 +1339,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val isDir = FileManagerEngine.resolvesToDirectory(entry.path, useShell)
                 if (isDir) {
-                    openDirectory(entry.path, navDirection = 1)
+                    openDirectory(entry.path)
                 } else {
                     openRegularFile(entry)
                 }
@@ -2005,8 +2000,8 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val PREFS_NAME = "hone_prefs"
-        private const val KEY_SETUP_DONE = "setup_completed"
+        private const val PREFS_NAME = PushManager.PREFS_NAME
+        private const val KEY_SETUP_DONE = PushManager.KEY_SETUP_DONE
         private const val KEY_THEME = "theme_pref"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_DARK_LEGACY = "dark_theme"
@@ -2016,8 +2011,8 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_LAST_PKG = "last_pkg"
         private const val KEY_APP_CACHE_EXCLUDED = "app_cache_excluded"
         private const val KEY_APP_CACHE_INCLUDE_CODE = "app_cache_include_code"
-        private const val KEY_UPDATE_CHANNEL = "update_channel"
-        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_UPDATE_CHANNEL = PushManager.KEY_UPDATE_CHANNEL
+        private const val KEY_AUTO_CHECK_UPDATES = PushManager.KEY_AUTO_CHECK_UPDATES
         private const val KEY_FM_SHOW_HIDDEN = "fm_show_hidden"
         private const val KEY_FM_SORT_BY = "fm_sort_by"
         private const val KEY_FM_SORT_ORDER = "fm_sort_order"

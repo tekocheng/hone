@@ -3,6 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Apply google-services only when Firebase config is present so FOSS/local builds without it still pass.
+val googleServicesFile = file("google-services.json")
+if (googleServicesFile.isFile) {
+    apply(plugin = "com.google.gms.google-services")
+    // Skip debug Firebase generation unless com.dev.hone.debug is registered in google-services.json.
+    if (!googleServicesFile.readText().contains("\"com.dev.hone.debug\"")) {
+        tasks.matching { it.name == "processDebugGoogleServices" }.configureEach {
+            enabled = false
+        }
+    }
+}
+
 android {
     namespace = "com.dev.hone"
     compileSdk = 37
@@ -137,6 +149,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.google.android.gms:play-services-base:18.11.1")
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
