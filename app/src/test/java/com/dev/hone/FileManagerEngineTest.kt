@@ -3,6 +3,7 @@ package com.dev.hone
 import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileSortBy
+import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -337,5 +338,135 @@ class FileManagerEngineTest {
         assertTrue(failedParse.isFailure)
         val missingEnd = FileManagerEngine.parseReadTextLines(0, listOf("TXT_BEGIN"))
         assertTrue(missingEnd.isFailure)
+    }
+
+    @Test
+    fun sortByTypeGroupsExtensionsAndKeepsDirectoriesFirst() {
+        val entries = listOf(
+            FileEntry("01-notify", "/d/01-notify", isDirectory = false),
+            FileEntry("notes.txt", "/d/notes.txt", isDirectory = false),
+            FileEntry("config.xml", "/d/config.xml", isDirectory = false),
+            FileEntry("archive.zip", "/d/archive.zip", isDirectory = false),
+            FileEntry("alpha.xml", "/d/alpha.xml", isDirectory = false),
+            FileEntry("ZFolder", "/d/ZFolder", isDirectory = true),
+            FileEntry("AFolder", "/d/AFolder", isDirectory = true),
+            FileEntry("app.apk", "/d/app.apk", isDirectory = false),
+        )
+        val asc = FileManagerEngine.sortEntries(entries, FileSortBy.TYPE, SortOrder.ASC)
+        assertEquals(
+            listOf("AFolder", "ZFolder", "app.apk", "notes.txt", "alpha.xml", "config.xml", "archive.zip", "01-notify"),
+            asc.map { it.name },
+        )
+        val desc = FileManagerEngine.sortEntries(entries, FileSortBy.TYPE, SortOrder.DESC)
+        assertEquals(
+            listOf("AFolder", "ZFolder", "archive.zip", "alpha.xml", "config.xml", "notes.txt", "app.apk", "01-notify"),
+            desc.map { it.name },
+        )
+    }
+
+    @Test
+    fun bookmarksEncodeDecodeRoundtripHandlesSpacesAndDeduplicates() {
+        val input = listOf(
+            FolderBookmark("HG8145V5", "/storage/emulated/0/001/BACKUP/HG8145V5"),
+            FolderBookmark("Keystore ", "/storage/emulated/0/001/BACKUP/Keystore "),
+            FolderBookmark("Duplicate", "/storage/emulated/0/001/BACKUP/HG8145V5/"),
+        )
+        val encoded = FileManagerEngine.encodeBookmarks(input)
+        val decoded = FileManagerEngine.decodeBookmarks(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("HG8145V5", decoded[0].label)
+        assertEquals("/storage/emulated/0/001/BACKUP/HG8145V5", decoded[0].path)
+        assertEquals("Keystore", decoded[1].label)
+        assertEquals("/storage/emulated/0/001/BACKUP/Keystore ", decoded[1].path)
+        assertEquals("Root /", FileManagerEngine.defaultBookmarkLabel("/"))
+        assertEquals("HG8145V5", FileManagerEngine.defaultBookmarkLabel("/storage/emulated/0/BACKUP/HG8145V5"))
+    }
+
+    @Test
+    fun zipBrowsingReadsVirtualFoldersTextAndExtractsSelectedEntries() {
+        val tmpRoot = Files.createTempDirectory("hone-fm-zipbrowse").toFile()
+        try {
+            val zipFile = File(tmpRoot, "NoMount_v2.4.1.zip")
+            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                // No explicit directory entry for META-INF/ or META-INF/com/ to test synthetic folders.
+                zos.putNextEntry(ZipEntry("META-INF/com/update-binary"))
+                zos.write("#!/system/bin/sh\necho ok\n".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("module.prop"))
+                zos.write("id=nomount\nversion=2.4.1\n".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("bin/payload.bin"))
+                zos.write(byteArrayOf(0x7F, 0x45, 0x00, 0x46))
+                zos.closeEntry()
+
+                zos.putNextEntry(ZipEntry("../evil.txt"))
+                zos.write("blocked".toByteArray())
+                zos.closeEntry()
+            }
+
+            assertEquals(
+                listOf("NoMount_v2.4.1.zip" to "", "META-INF" to "META-INF", "com" to "META-INF/com"),
+                FileManagerEngine.zipBreadcrumbSegments("NoMount_v2.4.1.zip", "META-INF/com"),
+            )
+            assertNull(FileManagerEngine.sanitizeZipEntryPath("../evil.txt"))
+
+            val rootListing = FileManagerEngine.listZipDirectoryDirect(zipFile, "")
+            assertTrue(rootListing.loaded)
+            assertEquals(setOf("META-INF", "bin", "module.prop"), rootListing.entries.map { it.name }.toSet())
+            assertTrue(rootListing.entries.first { it.name == "META-INF" }.isDirectory)
+            assertFalse(rootListing.entries.first { it.name == "module.prop" }.isDirectory)
+
+            val metaListing = FileManagerEngine.listZipDirectoryDirect(zipFile, "META-INF")
+            assertTrue(metaListing.loaded)
+            assertEquals(listOf("com"), metaListing.entries.map { it.name })
+            assertEquals("META-INF/com", metaListing.entries.first().path)
+
+            val propText = FileManagerEngine.readZipEntryTextDirect(zipFile, "module.prop")
+            assertEquals("id=nomount\nversion=2.4.1\n", propText.getOrNull())
+
+            val binText = FileManagerEngine.readZipEntryTextDirect(zipFile, "bin/payload.bin")
+            assertTrue("Expected binary entry to be rejected", binText.isFailure)
+
+            val extractDir = File(tmpRoot, "extracted")
+            val extRes = FileManagerEngine.extractZipEntriesDirect(zipFile, listOf("META-INF"), extractDir)
+            assertTrue("Expected selected extract success: ${extRes.exceptionOrNull()}", extRes.isSuccess)
+            assertEquals("#!/system/bin/sh\necho ok\n", File(extractDir, "META-INF/com/update-binary").readText())
+            assertFalse(File(extractDir, "module.prop").exists())
+            assertFalse(File(tmpRoot, "evil.txt").exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun textEditorChunkingIsLosslessForLargeMultilineAndSingleLineXml() {
+        assertEquals("", FileManagerEngine.joinEditorChunks(FileManagerEngine.splitTextIntoChunks("")))
+        assertEquals("a\nb\n", FileManagerEngine.joinEditorChunks(FileManagerEngine.splitTextIntoChunks("a\nb\n", maxLinesPerChunk = 1)))
+
+        val xmlLines = (1..2500).joinToString("\n") { i ->
+            "  <X_HW_Item id=\"$i\" name=\"entry_$i\" enabled=\"true\" />"
+        }
+        val multiChunks = FileManagerEngine.splitTextIntoChunks(xmlLines)
+        assertTrue("Expected chunked layout for 2500-line XML, got ${multiChunks.size}", multiChunks.size > 40)
+        assertEquals(xmlLines, FileManagerEngine.joinEditorChunks(multiChunks))
+        val hits = FileManagerEngine.findMatchingChunkIndices(multiChunks, "entry_2499")
+        assertEquals(1, hits.size)
+        assertEquals(multiChunks.lastIndex, hits.first())
+
+        // Minified 200 KiB single-line XML without newlines must split cleanly and join losslessly.
+        val minifiedXml = "<root>" + "<item k=\"v\"/>".repeat(15_000) + "</root>"
+        val minChunks = FileManagerEngine.splitTextIntoChunks(minifiedXml)
+        assertTrue("Expected minified XML to split into chunks, got ${minChunks.size}", minChunks.size > 50)
+        assertEquals(minifiedXml, FileManagerEngine.joinEditorChunks(minChunks))
+        assertEquals(minifiedXml.length, FileManagerEngine.maxChunkLineLength(minChunks))
+        assertEquals("  <X_HW_Item id=\"2500\" name=\"entry_2500\" enabled=\"true\" />".length, FileManagerEngine.maxChunkLineLength(multiChunks))
+
+        // Editing a chunk updates downstream startLine numbers accurately.
+        val edited = multiChunks.toMutableList()
+        edited[0] = edited[0].copy(text = edited[0].text + "\n<!-- added -->")
+        val recomputed = FileManagerEngine.recomputeChunkLines(edited)
+        assertEquals(multiChunks[1].startLine + 1, recomputed[1].startLine)
     }
 }

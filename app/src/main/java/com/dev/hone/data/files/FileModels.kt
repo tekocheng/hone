@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 
 enum class FileSortBy(val label: String) {
     NAME("Name"),
+    TYPE("Type"),
     SIZE("Size"),
     MODIFIED("Modified"),
 }
@@ -78,4 +79,29 @@ data class DirectoryListing(
     val backend: FileAccessBackend = FileAccessBackend.DIRECT,
     val loaded: Boolean = false,
     val error: String = "",
+)
+
+@Immutable
+data class FolderBookmark(
+    val label: String,
+    val path: String,
+)
+
+@Immutable
+data class ZipBrowseContext(
+    val archivePath: String,
+    val archiveName: String,
+    val innerPath: String = "",
+    val useShell: Boolean = false,
+    val resolvedLocalPath: String? = null,
+    val isStagedCopy: Boolean = false,
+)
+
+@Immutable
+data class TextEditorChunk(
+    val id: Long,
+    val text: String,
+    val startLine: Int,
+    val lineCount: Int,
+    val joinsNextWithoutNewline: Boolean = false,
 )

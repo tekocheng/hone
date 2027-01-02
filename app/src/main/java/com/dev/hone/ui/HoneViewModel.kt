@@ -25,8 +25,10 @@ import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileProperties
 import com.dev.hone.data.files.FileSortBy
+import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
 import com.dev.hone.data.files.StorageVolumeInfo
+import com.dev.hone.data.files.ZipBrowseContext
 import com.dev.hone.data.shell.PrivilegeMode
 import com.dev.hone.data.shell.ShellRunner
 import com.dev.hone.data.shell.ShizukuBridge
@@ -70,10 +72,12 @@ data class TextEditorState(
     val saving: Boolean = false,
     val error: String = "",
     val useShell: Boolean = false,
+    val readOnly: Boolean = false,
 )
 
 data class FileManagerUiState(
     val listing: DirectoryListing = DirectoryListing(),
+    val zipContext: ZipBrowseContext? = null,
     val loading: Boolean = false,
     val busy: Boolean = false,
     val navigationDirection: Int = 0,
@@ -82,6 +86,8 @@ data class FileManagerUiState(
     val sortBy: FileSortBy = FileSortBy.NAME,
     val sortOrder: SortOrder = SortOrder.ASC,
     val showHidden: Boolean = false,
+    val bookmarks: List<FolderBookmark> = emptyList(),
+    val editorFontSizeSp: Float = FileManagerEngine.EDITOR_DEFAULT_FONT_SP,
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: FileClipboard? = null,
     val propertiesTarget: FileProperties? = null,
@@ -174,6 +180,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 ?: FileSortBy.NAME,
             sortOrder = SortOrder.entries.firstOrNull { it.name == prefs.getString(KEY_FM_SORT_ORDER, null) }
                 ?: SortOrder.ASC,
+            bookmarks = FileManagerEngine.decodeBookmarks(prefs.getString(KEY_FM_BOOKMARKS, "").orEmpty()),
+            editorFontSizeSp = prefs.getFloat(KEY_FM_EDITOR_FONT_SP, FileManagerEngine.EDITOR_DEFAULT_FONT_SP)
+                .coerceIn(FileManagerEngine.EDITOR_MIN_FONT_SP, FileManagerEngine.EDITOR_MAX_FONT_SP),
         ),
     )
     val filesState: StateFlow<FileManagerUiState> = _filesState.asStateFlow()
@@ -247,6 +256,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         downloadCancelled.set(true)
         AppUpdater.disconnectActive(activeUpdateConnRef)
         updateDownloadJob?.cancel()
+        cleanupStagedZip(_filesState.value.zipContext)
         super.onCleared()
     }
 
@@ -949,18 +959,27 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun cleanupStagedZip(ctx: ZipBrowseContext?) {
+        if (ctx != null && ctx.isStagedCopy && !ctx.resolvedLocalPath.isNullOrBlank()) {
+            runCatching { File(ctx.resolvedLocalPath).delete() }
+        }
+    }
+
     fun openDirectory(
         path: String,
         clearSelection: Boolean = true,
         navDirection: Int? = null,
     ) {
         val target = runCatching { FileManagerEngine.normalizePath(path) }.getOrDefault(FileManagerEngine.INTERNAL_STORAGE_PATH)
-        val prevPath = _filesState.value.listing.path
-        val dir = navDirection ?: inferNavDirection(prevPath, target)
+        val prevZip = _filesState.value.zipContext
+        if (prevZip != null) cleanupStagedZip(prevZip)
+        val prevPath = if (prevZip != null) FileManagerEngine.parentPath(prevZip.archivePath) else _filesState.value.listing.path
+        val dir = navDirection ?: if (prevZip != null) -1 else inferNavDirection(prevPath, target)
         val seq = dirSeq.incrementAndGet()
         val job = viewModelScope.launch {
             _filesState.update {
                 it.copy(
+                    zipContext = null,
                     loading = true,
                     selectedPaths = if (clearSelection) emptySet() else it.selectedPaths,
                     query = if (clearSelection) "" else it.query,
@@ -985,6 +1004,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             if (seq != dirSeq.get()) return@launch
             _filesState.update {
                 it.copy(
+                    zipContext = null,
                     listing = listing,
                     loading = false,
                     navigationDirection = dir,
@@ -995,12 +1015,151 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         dirJobRef.getAndSet(job)?.cancel()
     }
 
+    fun openZipArchive(entry: FileEntry) {
+        val useShell = useShellForCurrentDir() ||
+            !FileManagerEngine.isUnderInternalStorage(entry.path) ||
+            FileManagerEngine.isRestrictedInternalSubdir(entry.path)
+        openZipDirectoryInternal(
+            archivePath = FileManagerEngine.normalizePath(entry.path),
+            archiveName = entry.name,
+            innerPath = "",
+            useShell = useShell,
+            existingLocalPath = null,
+            existingIsStaged = false,
+            clearSelection = true,
+            navDirection = 1,
+        )
+    }
+
+    fun openZipInnerDirectory(innerPath: String, navDirection: Int? = null) {
+        val zip = _filesState.value.zipContext ?: return
+        val cleanTarget = FileManagerEngine.sanitizeZipEntryPath(innerPath).orEmpty()
+        val dir = navDirection ?: when {
+            cleanTarget == zip.innerPath -> 0
+            zip.innerPath.isEmpty() && cleanTarget.isNotEmpty() -> 1
+            cleanTarget.isEmpty() && zip.innerPath.isNotEmpty() -> -1
+            cleanTarget.startsWith("${zip.innerPath}/") -> 1
+            zip.innerPath.startsWith("$cleanTarget/") -> -1
+            else -> 0
+        }
+        openZipDirectoryInternal(
+            archivePath = zip.archivePath,
+            archiveName = zip.archiveName,
+            innerPath = cleanTarget,
+            useShell = zip.useShell,
+            existingLocalPath = zip.resolvedLocalPath,
+            existingIsStaged = zip.isStagedCopy,
+            clearSelection = true,
+            navDirection = dir,
+        )
+    }
+
+    private fun openZipDirectoryInternal(
+        archivePath: String,
+        archiveName: String,
+        innerPath: String,
+        useShell: Boolean,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        clearSelection: Boolean,
+        navDirection: Int,
+    ) {
+        val prevZip = _filesState.value.zipContext
+        if (prevZip != null && prevZip.archivePath != archivePath) {
+            cleanupStagedZip(prevZip)
+        }
+        val seq = dirSeq.incrementAndGet()
+        val job = viewModelScope.launch {
+            val nextCtx = ZipBrowseContext(
+                archivePath = archivePath,
+                archiveName = archiveName,
+                innerPath = innerPath,
+                useShell = useShell,
+                resolvedLocalPath = existingLocalPath,
+                isStagedCopy = existingIsStaged,
+            )
+            _filesState.update {
+                it.copy(
+                    zipContext = nextCtx,
+                    loading = true,
+                    selectedPaths = if (clearSelection) emptySet() else it.selectedPaths,
+                    query = if (clearSelection) "" else it.query,
+                    searchActive = if (clearSelection) false else it.searchActive,
+                )
+            }
+            val cur = _state.value
+            val fmSnap = _filesState.value
+            val (rawListing, localPath, isStaged) = FileManagerEngine.listZipDirectory(
+                context = getApplication(),
+                zipPath = archivePath,
+                innerPath = innerPath,
+                existingLocalPath = existingLocalPath,
+                existingIsStaged = existingIsStaged,
+                useShell = useShell,
+                hasShell = cur.privilege.hasShell,
+            )
+            val sortedEntries = if (rawListing.loaded && rawListing.entries.size > 1) {
+                withContext(Dispatchers.Default) {
+                    FileManagerEngine.sortEntries(rawListing.entries, fmSnap.sortBy, fmSnap.sortOrder)
+                }
+            } else {
+                rawListing.entries
+            }
+            val listing = rawListing.copy(entries = sortedEntries)
+            if (seq != dirSeq.get()) {
+                if (isStaged && localPath != null && localPath != existingLocalPath) {
+                    runCatching { File(localPath).delete() }
+                }
+                return@launch
+            }
+            _filesState.update {
+                it.copy(
+                    zipContext = nextCtx.copy(resolvedLocalPath = localPath, isStagedCopy = isStaged),
+                    listing = listing,
+                    loading = false,
+                    navigationDirection = navDirection,
+                    selectedPaths = if (clearSelection) emptySet() else it.selectedPaths.intersect(listing.entries.map { e -> e.path }.toSet()),
+                )
+            }
+        }
+        dirJobRef.getAndSet(job)?.cancel()
+    }
+
+    fun closeZipArchive() {
+        val zip = _filesState.value.zipContext ?: return
+        openDirectory(FileManagerEngine.parentPath(zip.archivePath), clearSelection = true, navDirection = -1)
+    }
+
     fun refreshCurrentDirectory() {
         refreshStorageInfo()
-        openDirectory(_filesState.value.listing.path, clearSelection = false, navDirection = 0)
+        val zip = _filesState.value.zipContext
+        if (zip != null) {
+            openZipDirectoryInternal(
+                archivePath = zip.archivePath,
+                archiveName = zip.archiveName,
+                innerPath = zip.innerPath,
+                useShell = zip.useShell,
+                existingLocalPath = zip.resolvedLocalPath,
+                existingIsStaged = zip.isStagedCopy,
+                clearSelection = false,
+                navDirection = 0,
+            )
+        } else {
+            openDirectory(_filesState.value.listing.path, clearSelection = false, navDirection = 0)
+        }
     }
 
     fun navigateUpDirectory(): Boolean {
+        val zip = _filesState.value.zipContext
+        if (zip != null) {
+            if (zip.innerPath.isEmpty()) {
+                closeZipArchive()
+            } else {
+                val parentInner = zip.innerPath.substringBeforeLast('/', "")
+                openZipInnerDirectory(parentInner, navDirection = -1)
+            }
+            return true
+        }
         val cur = _state.value
         val path = FileManagerEngine.normalizePath(_filesState.value.listing.path)
         if (path == "/") return false
@@ -1013,6 +1172,16 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         val fm = _filesState.value
         if (fm.selectedPaths.isNotEmpty()) {
             toggleFileSelection(entry.path)
+            return
+        }
+        if (fm.zipContext != null) {
+            if (entry.isDirectory) {
+                openZipInnerDirectory(entry.path, navDirection = 1)
+            } else if (FileManagerEngine.isLikelyTextFile(entry)) {
+                openZipTextEntry(entry)
+            } else {
+                openOrShareZipEntry(entry, share = false)
+            }
             return
         }
         if (entry.isDirectory) {
@@ -1036,10 +1205,185 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openRegularFile(entry: FileEntry) {
         when {
-            entry.extension == "zip" -> openExtractDialog(entry)
+            entry.extension == "zip" -> openZipArchive(entry)
             FileManagerEngine.isLikelyTextFile(entry) -> openTextEditor(entry)
             else -> openOrShareFile(entry, share = false)
         }
+    }
+
+    fun openExtractDialogForCurrentZip() {
+        val zip = _filesState.value.zipContext ?: return
+        openExtractDialog(
+            FileEntry(
+                name = zip.archiveName,
+                path = zip.archivePath,
+                isDirectory = false,
+            ),
+        )
+    }
+
+    fun extractZipEntriesToArchiveFolder(entryPaths: List<String>) {
+        val zip = _filesState.value.zipContext ?: return
+        if (entryPaths.isEmpty()) return
+        val cur = _state.value
+        val destDir = FileManagerEngine.parentPath(zip.archivePath)
+        val useShell = zip.useShell ||
+            !FileManagerEngine.isUnderInternalStorage(destDir) ||
+            FileManagerEngine.isRestrictedInternalSubdir(destDir)
+        runFileOp(
+            defaultError = "Extraction failed.",
+            action = {
+                FileManagerEngine.extractZipEntries(
+                    context = getApplication(),
+                    zipPath = zip.archivePath,
+                    entryPaths = entryPaths,
+                    destDir = destDir,
+                    existingLocalPath = zip.resolvedLocalPath,
+                    existingIsStaged = zip.isStagedCopy,
+                    useShell = useShell,
+                    hasShell = cur.privilege.hasShell,
+                )
+            },
+            onSuccess = { st, count ->
+                st.copy(selectedPaths = emptySet()) to "Extracted $count item(s) to '${FileManagerEngine.defaultBookmarkLabel(destDir)}'."
+            },
+        )
+    }
+
+    fun openZipTextEntry(entry: FileEntry) {
+        val zip = _filesState.value.zipContext ?: return
+        val cur = _state.value
+        val rev = editorLoadSeq.incrementAndGet()
+        val displayPath = "${zip.archiveName}/${entry.path}"
+        _filesState.update {
+            it.copy(
+                editor = TextEditorState(
+                    path = displayPath,
+                    fileName = entry.name,
+                    loadVersion = rev,
+                    loading = true,
+                    loadFailed = false,
+                    useShell = zip.useShell,
+                    readOnly = true,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val res = FileManagerEngine.readZipEntryText(
+                context = getApplication(),
+                zipPath = zip.archivePath,
+                entryPath = entry.path,
+                existingLocalPath = zip.resolvedLocalPath,
+                existingIsStaged = zip.isStagedCopy,
+                useShell = zip.useShell,
+                hasShell = cur.privilege.hasShell,
+            )
+            res.onSuccess { text ->
+                _filesState.update { fm ->
+                    val ed = fm.editor ?: return@update fm
+                    if (ed.path != displayPath || ed.loadVersion != rev) return@update fm
+                    fm.copy(
+                        editor = ed.copy(
+                            initialContent = text,
+                            loading = false,
+                            loadFailed = false,
+                            error = "",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _filesState.update { fm ->
+                    val ed = fm.editor ?: return@update fm
+                    if (ed.path != displayPath || ed.loadVersion != rev) return@update fm
+                    fm.copy(
+                        editor = ed.copy(
+                            loading = false,
+                            loadFailed = true,
+                            error = err.message ?: "Could not open archive entry.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openOrShareZipEntry(entry: FileEntry, share: Boolean) {
+        val zip = _filesState.value.zipContext ?: return
+        val cur = _state.value
+        viewModelScope.launch {
+            val res = FileManagerEngine.launchOpenOrShareZipEntry(
+                context = getApplication(),
+                zipPath = zip.archivePath,
+                entryPath = entry.path,
+                existingLocalPath = zip.resolvedLocalPath,
+                existingIsStaged = zip.isStagedCopy,
+                share = share,
+                useShell = zip.useShell,
+                hasShell = cur.privilege.hasShell,
+            )
+            res.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        localNotice = err.message ?: if (share) "Could not share entry." else "No app available to open this file.",
+                        localNoticeIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleBookmark(path: String, label: String? = null) {
+        val norm = runCatching { FileManagerEngine.normalizePath(path) }.getOrNull() ?: return
+        val existing = _filesState.value.bookmarks
+        val already = existing.any { it.path == norm }
+        val next = if (already) {
+            existing.filterNot { it.path == norm }
+        } else {
+            val cleanLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: FileManagerEngine.defaultBookmarkLabel(norm)
+            existing + FolderBookmark(label = cleanLabel, path = norm)
+        }
+        prefs.edit().putString(KEY_FM_BOOKMARKS, FileManagerEngine.encodeBookmarks(next)).apply()
+        _filesState.update { it.copy(bookmarks = next) }
+        val shownLabel = existing.firstOrNull { it.path == norm }?.label
+            ?: label?.trim()?.takeIf { it.isNotEmpty() }
+            ?: FileManagerEngine.defaultBookmarkLabel(norm)
+        _state.update {
+            it.copy(
+                localNotice = if (already) "Removed bookmark '$shownLabel'." else "Bookmarked '$shownLabel'.",
+                localNoticeIsError = false,
+            )
+        }
+    }
+
+    fun renameBookmark(path: String, newLabel: String) {
+        val norm = runCatching { FileManagerEngine.normalizePath(path) }.getOrNull() ?: return
+        val cleanLabel = newLabel.trim()
+        if (cleanLabel.isEmpty()) return
+        val next = _filesState.value.bookmarks.map { bm ->
+            if (bm.path == norm) bm.copy(label = cleanLabel) else bm
+        }
+        prefs.edit().putString(KEY_FM_BOOKMARKS, FileManagerEngine.encodeBookmarks(next)).apply()
+        _filesState.update { it.copy(bookmarks = next) }
+    }
+
+    fun removeBookmark(path: String) {
+        val norm = runCatching { FileManagerEngine.normalizePath(path) }.getOrNull() ?: return
+        val removed = _filesState.value.bookmarks.firstOrNull { it.path == norm } ?: return
+        val next = _filesState.value.bookmarks.filterNot { it.path == norm }
+        prefs.edit().putString(KEY_FM_BOOKMARKS, FileManagerEngine.encodeBookmarks(next)).apply()
+        _filesState.update { it.copy(bookmarks = next) }
+        _state.update {
+            it.copy(
+                localNotice = "Removed bookmark '${removed.label}'.",
+                localNoticeIsError = false,
+            )
+        }
+    }
+
+    fun setEditorFontSizeSp(sizeSp: Float) {
+        val clamped = sizeSp.coerceIn(FileManagerEngine.EDITOR_MIN_FONT_SP, FileManagerEngine.EDITOR_MAX_FONT_SP)
+        prefs.edit().putFloat(KEY_FM_EDITOR_FONT_SP, clamped).apply()
+        _filesState.update { it.copy(editorFontSizeSp = clamped) }
     }
 
     fun toggleFileSelection(path: String) {
@@ -1075,6 +1419,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
         val entries = _filesState.value.listing.entries
         val pathSnap = _filesState.value.listing.path
+        val zipSnap = _filesState.value.zipContext?.archivePath
         _filesState.update { it.copy(sortBy = sortBy, sortOrder = order) }
         if (entries.size > 1) {
             viewModelScope.launch {
@@ -1082,7 +1427,11 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     FileManagerEngine.sortEntries(entries, sortBy, order)
                 }
                 _filesState.update { fm ->
-                    if (fm.listing.path == pathSnap && fm.sortBy == sortBy && fm.sortOrder == order) {
+                    if (fm.listing.path == pathSnap &&
+                        fm.zipContext?.archivePath == zipSnap &&
+                        fm.sortBy == sortBy &&
+                        fm.sortOrder == order
+                    ) {
                         fm.copy(listing = fm.listing.copy(entries = sorted))
                     } else {
                         fm
@@ -1339,14 +1688,15 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmExtractZip(extractToSubfolder: Boolean) {
         val fm = _filesState.value
         val target = fm.extractTarget ?: return
+        val parentDir = FileManagerEngine.parentPath(target.path)
         val destDir = if (extractToSubfolder) {
             val rawFolder = target.name.removeSuffix(".zip").removeSuffix(".ZIP")
             val folderName = rawFolder.takeIf { FileManagerEngine.isValidEntryName(it) } ?: "extracted"
-            FileManagerEngine.childPath(fm.listing.path, folderName)
+            FileManagerEngine.childPath(parentDir, folderName)
         } else {
-            fm.listing.path
+            parentDir
         }
-        val useShell = useShellForCurrentDir()
+        val useShell = fm.zipContext?.useShell ?: useShellForCurrentDir()
         runFileOp(
             defaultError = "Extraction failed.",
             beforeStart = { it.copy(extractTarget = null) },
@@ -1413,7 +1763,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveTextEditor(content: String) {
         val ed = _filesState.value.editor ?: return
-        if (ed.loading || ed.loadFailed || ed.saving) return
+        if (ed.readOnly || ed.loading || ed.loadFailed || ed.saving) return
         val hasShell = _state.value.privilege.hasShell
         _filesState.update { fm ->
             fm.copy(editor = ed.copy(saving = true, error = ""))
@@ -1518,6 +1868,8 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_FM_SHOW_HIDDEN = "fm_show_hidden"
         private const val KEY_FM_SORT_BY = "fm_sort_by"
         private const val KEY_FM_SORT_ORDER = "fm_sort_order"
+        private const val KEY_FM_BOOKMARKS = "fm_bookmarks"
+        private const val KEY_FM_EDITOR_FONT_SP = "fm_editor_font_sp"
 
         fun isNotificationPermissionGranted(context: Context): Boolean =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -12,14 +12,20 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,21 +35,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -60,12 +72,15 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
@@ -98,20 +113,28 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -121,11 +144,16 @@ import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileProperties
 import com.dev.hone.data.files.FileSortBy
+import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
+import com.dev.hone.data.files.TextEditorChunk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -136,6 +164,8 @@ fun FilesTab(
 ) {
     val fm by viewModel.filesState.collectAsStateWithLifecycle()
     val listing = fm.listing
+    val zipCtx = fm.zipContext
+    val inZip = zipCtx != null
     val currentPath = listing.path
 
     val visibleEntries = remember(listing.entries, fm.showHidden, fm.query) {
@@ -150,7 +180,7 @@ fun FilesTab(
         visibleEntries.filter { it.path in fm.selectedPaths }
     }
 
-    val canGoUp = currentPath != "/" && (state.privilege.hasShell || currentPath != FileManagerEngine.INTERNAL_STORAGE_PATH)
+    val canGoUp = inZip || (currentPath != "/" && (state.privilege.hasShell || currentPath != FileManagerEngine.INTERNAL_STORAGE_PATH))
 
     BackHandler(enabled = fm.editor == null && (fm.selectedPaths.isNotEmpty() || fm.searchActive || canGoUp)) {
         when {
@@ -162,10 +192,19 @@ fun FilesTab(
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var addMenuExpanded by remember { mutableStateOf(false) }
+    var manageBookmarkTarget by remember { mutableStateOf<FolderBookmark?>(null) }
     val breadcrumbScroll = rememberScrollState()
-    val segments = remember(currentPath) { FileManagerEngine.breadcrumbSegments(currentPath) }
+    val segments = remember(zipCtx, currentPath) {
+        if (zipCtx != null) {
+            FileManagerEngine.zipBreadcrumbSegments(zipCtx.archiveName, zipCtx.innerPath)
+        } else {
+            FileManagerEngine.breadcrumbSegments(currentPath)
+        }
+    }
+    val bookmarkedPaths = remember(fm.bookmarks) { fm.bookmarks.map { it.path }.toSet() }
+    val isCurrentBookmarked = !inZip && currentPath in bookmarkedPaths
 
-    LaunchedEffect(currentPath) {
+    LaunchedEffect(zipCtx?.archivePath, currentPath) {
         breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
     }
 
@@ -175,24 +214,68 @@ fun FilesTab(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Quick bookmarks row (Internal, Download, Android/data, Root /)
+        // Quick shortcuts + user folder bookmarks (long-press custom bookmarks to rename/remove)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val bookmarks = buildList {
-                add("Internal" to FileManagerEngine.INTERNAL_STORAGE_PATH)
-                add("Download" to "${FileManagerEngine.INTERNAL_STORAGE_PATH}/Download")
-                add("Android/data" to "${FileManagerEngine.INTERNAL_STORAGE_PATH}/Android/data")
+            val internalPath = FileManagerEngine.INTERNAL_STORAGE_PATH
+            if (internalPath !in bookmarkedPaths) {
+                FilterChip(
+                    selected = !inZip && currentPath == internalPath,
+                    onClick = { viewModel.openDirectory(internalPath) },
+                    label = { Text("Internal", maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 40.dp),
+                )
+            }
+            fm.bookmarks.forEach { bm ->
+                val active = !inZip && currentPath == bm.path
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                    border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .combinedClickable(
+                            onClick = { viewModel.openDirectory(bm.path) },
+                            onLongClick = { manageBookmarkTarget = bm },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = bm.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            val builtInTail = buildList {
+                add("Download" to "$internalPath/Download")
+                add("Android/data" to "$internalPath/Android/data")
                 if (state.privilege.hasShell) {
                     add("Root /" to "/")
                     add("/data" to "/data")
                 }
             }
-            bookmarks.forEach { (label, targetPath) ->
-                val active = currentPath == targetPath
+            builtInTail.forEach { (label, targetPath) ->
+                if (targetPath in bookmarkedPaths) return@forEach
+                val active = !inZip && currentPath == targetPath
                 FilterChip(
                     selected = active,
                     onClick = { viewModel.openDirectory(targetPath) },
@@ -202,9 +285,62 @@ fun FilesTab(
             }
         }
 
+        // Archive browse bar when inspecting inside a ZIP file
+        AnimatedVisibility(visible = zipCtx != null) {
+            zipCtx?.let { zip ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = zip.archiveName,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "ZIP Archive · Read-only",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { viewModel.openExtractDialogForCurrentZip() },
+                            enabled = !fm.busy,
+                            modifier = Modifier.heightIn(min = 40.dp),
+                        ) {
+                            Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Extract")
+                        }
+                        IconButton(onClick = { viewModel.closeZipArchive() }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close archive")
+                        }
+                    }
+                }
+            }
+        }
+
         // Compact storage meter when on Internal Storage root
         AnimatedVisibility(
-            visible = currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null,
+            visible = !inZip && currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null,
         ) {
             state.storageInfo?.let { info ->
                 Surface(
@@ -250,7 +386,7 @@ fun FilesTab(
 
         // Storage permission banner when on internal storage without direct permission
         AnimatedVisibility(
-            visible = FileManagerEngine.isUnderInternalStorage(currentPath) && !state.hasStoragePermission,
+            visible = !inZip && FileManagerEngine.isUnderInternalStorage(currentPath) && !state.hasStoragePermission,
         ) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -314,7 +450,12 @@ fun FilesTab(
                     }
                     val isLast = idx == segments.lastIndex
                     TextButton(
-                        onClick = { if (!isLast) viewModel.openDirectory(segPath) },
+                        onClick = {
+                            if (!isLast) {
+                                if (inZip) viewModel.openZipInnerDirectory(segPath)
+                                else viewModel.openDirectory(segPath)
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 40.dp),
                     ) {
@@ -326,6 +467,15 @@ fun FilesTab(
                             maxLines = 1,
                         )
                     }
+                }
+            }
+            if (!inZip) {
+                IconButton(onClick = { viewModel.toggleBookmark(currentPath) }) {
+                    Icon(
+                        imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (isCurrentBookmarked) "Remove folder bookmark" else "Bookmark current folder",
+                        tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             IconButton(onClick = { viewModel.setFileSearchActive(!fm.searchActive) }) {
@@ -383,27 +533,29 @@ fun FilesTab(
                     )
                 }
             }
-            Box {
-                IconButton(onClick = { addMenuExpanded = true }, enabled = !fm.busy && listing.loaded) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Create file or folder")
-                }
-                DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("New Folder") },
-                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = {
-                            addMenuExpanded = false
-                            viewModel.openCreateDialog(isDirectory = true)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("New File") },
-                        leadingIcon = { Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = {
-                            addMenuExpanded = false
-                            viewModel.openCreateDialog(isDirectory = false)
-                        },
-                    )
+            if (!inZip) {
+                Box {
+                    IconButton(onClick = { addMenuExpanded = true }, enabled = !fm.busy && listing.loaded) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Create file or folder")
+                    }
+                    DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("New Folder") },
+                            leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openCreateDialog(isDirectory = true)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New File") },
+                            leadingIcon = { Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                addMenuExpanded = false
+                                viewModel.openCreateDialog(isDirectory = false)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -454,29 +606,38 @@ fun FilesTab(
                         ) {
                             Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
                         }
-                        IconButton(
-                            onClick = { viewModel.stageFileClipboard(FileClipboardMode.COPY, fm.selectedPaths.toList()) },
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected")
-                        }
-                        IconButton(
-                            onClick = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, fm.selectedPaths.toList()) },
-                        ) {
-                            Icon(Icons.Rounded.ContentCut, contentDescription = "Move selected")
-                        }
-                        IconButton(
-                            onClick = { viewModel.openCompressDialog(selectedEntries) },
-                        ) {
-                            Icon(Icons.Rounded.FolderZip, contentDescription = "Compress to ZIP")
-                        }
-                        IconButton(
-                            onClick = { viewModel.requestDeleteEntries(selectedEntries) },
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete selected",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
+                        if (inZip) {
+                            IconButton(
+                                onClick = { viewModel.extractZipEntriesToArchiveFolder(fm.selectedPaths.toList()) },
+                                enabled = !fm.busy,
+                            ) {
+                                Icon(Icons.Rounded.Unarchive, contentDescription = "Extract selected")
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { viewModel.stageFileClipboard(FileClipboardMode.COPY, fm.selectedPaths.toList()) },
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected")
+                            }
+                            IconButton(
+                                onClick = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, fm.selectedPaths.toList()) },
+                            ) {
+                                Icon(Icons.Rounded.ContentCut, contentDescription = "Move selected")
+                            }
+                            IconButton(
+                                onClick = { viewModel.openCompressDialog(selectedEntries) },
+                            ) {
+                                Icon(Icons.Rounded.FolderZip, contentDescription = "Compress to ZIP")
+                            }
+                            IconButton(
+                                onClick = { viewModel.requestDeleteEntries(selectedEntries) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete selected",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                         IconButton(onClick = { viewModel.clearFileSelection() }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
@@ -487,7 +648,7 @@ fun FilesTab(
         }
 
         // Clipboard bar (Copy / Move destination action)
-        AnimatedVisibility(visible = fm.clipboard != null) {
+        AnimatedVisibility(visible = !inZip && fm.clipboard != null) {
             fm.clipboard?.let { clip ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -560,7 +721,7 @@ fun FilesTab(
         // Main directory contents with directional slide/fade transition and per-folder scroll restore
         AnimatedContent(
             targetState = listing,
-            contentKey = { Triple(it.path, it.loaded, it.error.isNotBlank()) },
+            contentKey = { Triple(zipCtx?.archivePath, it.path, Pair(it.loaded, it.error.isNotBlank())) },
             transitionSpec = {
                 val dir = fm.navigationDirection
                 val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
@@ -590,51 +751,65 @@ fun FilesTab(
             when {
                 fm.loading && !pageListing.loaded -> {
                     Text(
-                        text = "Reading ${pageListing.path}...",
+                        text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${pageListing.path}...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 pageListing.error.isNotBlank() -> {
-                    val needsStorage = FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
+                    val needsStorage = !inZip && FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
                     EmptyStateSurface(
-                        title = "Cannot open folder",
+                        title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
                         body = pageListing.error,
-                        actionLabel = if (needsStorage) "Grant Storage Access" else "Retry",
-                        onAction = if (needsStorage) onRequestStorageAccess else ({ viewModel.refreshCurrentDirectory() }),
+                        actionLabel = when {
+                            inZip -> "Close Archive"
+                            needsStorage -> "Grant Storage Access"
+                            else -> "Retry"
+                        },
+                        onAction = when {
+                            inZip -> ({ viewModel.closeZipArchive() })
+                            needsStorage -> onRequestStorageAccess
+                            else -> ({ viewModel.refreshCurrentDirectory() })
+                        },
                     )
                 }
                 pageEntries.isEmpty() -> {
                     EmptyStateSurface(
-                        title = if (fm.query.isNotBlank()) "No matching items" else "Empty folder",
-                        body = if (fm.query.isNotBlank()) {
-                            "No item in this directory matches '${fm.query}'."
-                        } else if (!fm.showHidden && pageListing.entries.any { it.isHidden }) {
-                            "This folder only contains hidden dotfiles."
-                        } else {
-                            "Create a new folder or file, or paste copied items here."
+                        title = when {
+                            fm.query.isNotBlank() -> "No matching items"
+                            inZip -> "Empty archive folder"
+                            else -> "Empty folder"
+                        },
+                        body = when {
+                            fm.query.isNotBlank() -> "No item here matches '${fm.query}'."
+                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> "This folder only contains hidden dotfiles."
+                            inZip -> "This archive directory does not contain any entries."
+                            else -> "Create a new folder or file, or paste copied items here."
                         },
                         actionLabel = when {
                             fm.query.isNotBlank() -> "Clear Search"
                             !fm.showHidden && pageListing.entries.any { it.isHidden } -> "Show Hidden Files"
+                            inZip -> "Close Archive"
                             else -> "New Folder"
                         },
                         onAction = when {
                             fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
                             !fm.showHidden && pageListing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
+                            inZip -> ({ viewModel.closeZipArchive() })
                             else -> ({ viewModel.openCreateDialog(isDirectory = true) })
                         },
                     )
                 }
                 else -> {
-                    val listState = remember(pageListing.path) {
-                        val (savedIndex, savedOffset) = viewModel.savedFolderScroll(pageListing.path)
+                    val scrollKey = if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
+                    val listState = remember(scrollKey) {
+                        val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
                         LazyListState(savedIndex, savedOffset)
                     }
-                    DisposableEffect(pageListing.path) {
+                    DisposableEffect(scrollKey) {
                         onDispose {
                             viewModel.saveFolderScroll(
-                                pageListing.path,
+                                scrollKey,
                                 listState.firstVisibleItemIndex,
                                 listState.firstVisibleItemScrollOffset,
                             )
@@ -652,16 +827,32 @@ fun FilesTab(
                                 entry = entry,
                                 selected = isSelected,
                                 selectionMode = fm.selectedPaths.isNotEmpty(),
+                                inZipArchive = inZip,
+                                isBookmarked = !inZip && entry.isDirectory && entry.path in bookmarkedPaths,
                                 onClick = { viewModel.onFileEntryClick(entry) },
                                 onLongClick = { viewModel.toggleFileSelection(entry.path) },
-                                onOpenExternal = { viewModel.openOrShareFile(entry, share = false) },
-                                onEditText = { viewModel.openTextEditor(entry) },
-                                onShare = { viewModel.openOrShareFile(entry, share = true) },
+                                onOpenExternal = {
+                                    if (inZip) viewModel.openOrShareZipEntry(entry, share = false)
+                                    else viewModel.openOrShareFile(entry, share = false)
+                                },
+                                onEditText = {
+                                    if (inZip) viewModel.openZipTextEntry(entry)
+                                    else viewModel.openTextEditor(entry)
+                                },
+                                onShare = {
+                                    if (inZip) viewModel.openOrShareZipEntry(entry, share = true)
+                                    else viewModel.openOrShareFile(entry, share = true)
+                                },
+                                onOpenZip = { viewModel.openZipArchive(entry) },
+                                onToggleBookmark = { viewModel.toggleBookmark(entry.path, entry.name) },
                                 onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
                                 onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
                                 onRename = { viewModel.openRenameDialog(entry) },
                                 onCompress = { viewModel.openCompressDialog(listOf(entry)) },
-                                onExtract = { viewModel.openExtractDialog(entry) },
+                                onExtract = {
+                                    if (inZip) viewModel.extractZipEntriesToArchiveFolder(listOf(entry.path))
+                                    else viewModel.openExtractDialog(entry)
+                                },
                                 onChmod = { viewModel.openChmodDialog(entry) },
                                 onProperties = { viewModel.openPropertiesDialog(entry) },
                                 onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
@@ -674,6 +865,21 @@ fun FilesTab(
     }
 
     // --- File Manager Dialogs ---
+
+    manageBookmarkTarget?.let { bm ->
+        ManageBookmarkDialog(
+            bookmark = bm,
+            onRename = { newLabel ->
+                viewModel.renameBookmark(bm.path, newLabel)
+                manageBookmarkTarget = null
+            },
+            onRemove = {
+                viewModel.removeBookmark(bm.path)
+                manageBookmarkTarget = null
+            },
+            onDismiss = { manageBookmarkTarget = null },
+        )
+    }
 
     if (fm.showCreateDialog) {
         CreateEntryDialog(
@@ -743,6 +949,8 @@ fun FilesTab(
     fm.editor?.let { editorState ->
         TextEditorDialog(
             state = editorState,
+            fontSizeSp = fm.editorFontSizeSp,
+            onFontSizeChange = { viewModel.setEditorFontSizeSp(it) },
             onSave = { content -> viewModel.saveTextEditor(content) },
             onClose = { viewModel.closeTextEditor() },
         )
@@ -755,11 +963,15 @@ private fun FileRow(
     entry: FileEntry,
     selected: Boolean,
     selectionMode: Boolean,
+    inZipArchive: Boolean,
+    isBookmarked: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpenExternal: () -> Unit,
     onEditText: () -> Unit,
     onShare: () -> Unit,
+    onOpenZip: () -> Unit,
+    onToggleBookmark: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
@@ -844,73 +1056,116 @@ private fun FileRow(
                     )
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (!entry.isDirectory) {
+                    if (inZipArchive) {
+                        if (!entry.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("View as Text") },
+                                leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onEditText() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Open with...") },
+                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onOpenExternal() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onShare() },
+                            )
+                        }
                         DropdownMenuItem(
-                            text = { Text("Open with...") },
-                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onOpenExternal() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Edit as Text") },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onEditText() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share") },
-                            leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onShare() },
-                        )
-                    }
-                    if (!entry.isDirectory && entry.extension == "zip") {
-                        DropdownMenuItem(
-                            text = { Text("Extract ZIP") },
+                            text = { Text("Extract to archive folder") },
                             leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = { menuOpen = false; onExtract() },
                         )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Copy") },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onCopy() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move") },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onMove() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onRename() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Compress to ZIP") },
-                        leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onCompress() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Permissions (chmod)") },
-                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onChmod() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Properties") },
-                        leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuOpen = false; onProperties() },
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
+                    } else {
+                        if (entry.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Folder") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = { menuOpen = false; onToggleBookmark() },
                             )
-                        },
-                        onClick = { menuOpen = false; onDelete() },
-                    )
+                        }
+                        if (!entry.isDirectory && entry.extension == "zip") {
+                            DropdownMenuItem(
+                                text = { Text("Open ZIP") },
+                                leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onOpenZip() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Extract ZIP") },
+                                leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onExtract() },
+                            )
+                        }
+                        if (!entry.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("Open with...") },
+                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onOpenExternal() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Edit as Text") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onEditText() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onShare() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Copy") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onCopy() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onMove() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Compress to ZIP") },
+                            leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onCompress() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Permissions (chmod)") },
+                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onChmod() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Properties") },
+                            leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuOpen = false; onProperties() },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = { menuOpen = false; onDelete() },
+                        )
+                    }
                 }
             }
         }
@@ -1325,8 +1580,61 @@ private fun ExtractZipDialog(
 }
 
 @Composable
+private fun ManageBookmarkDialog(
+    bookmark: FolderBookmark,
+    onRename: (String) -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var label by remember(bookmark.path) { mutableStateOf(bookmark.label) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Folder Bookmark") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = bookmark.path,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRename(label.trim()) },
+                enabled = label.trim().isNotEmpty() && label.trim() != bookmark.label,
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onRemove,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("Remove")
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
 private fun TextEditorDialog(
     state: TextEditorState,
+    fontSizeSp: Float,
+    onFontSizeChange: (Float) -> Unit,
     onSave: (String) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1334,48 +1642,108 @@ private fun TextEditorDialog(
     var confirmDiscard by remember { mutableStateOf(false) }
 
     key(state.path, state.loadVersion, contentReady) {
-        val textFieldState = rememberTextFieldState(initialText = if (contentReady) state.initialContent else "")
+        var chunks by remember(state.path, state.loadVersion, contentReady) {
+            mutableStateOf<List<TextEditorChunk>>(emptyList())
+        }
+        var chunksReady by remember(state.path, state.loadVersion, contentReady) {
+            mutableStateOf(false)
+        }
+        var maxLineChars by remember(state.path, state.loadVersion, contentReady) {
+            mutableIntStateOf(80)
+        }
+        var editingChunkId by remember(state.path, state.loadVersion, contentReady) {
+            mutableStateOf<Long?>(null)
+        }
+        var activeFieldState by remember(state.path, state.loadVersion, contentReady) {
+            mutableStateOf<Pair<Long, TextFieldState>?>(null)
+        }
         var wordWrap by remember(state.path, state.loadVersion, contentReady) {
-            mutableStateOf(!contentReady || state.initialContent.length <= 16_384)
+            mutableStateOf(true)
         }
+        val liveFontSizeState = remember { mutableFloatStateOf(fontSizeSp) }
+        LaunchedEffect(fontSizeSp) { liveFontSizeState.floatValue = fontSizeSp }
+        var liveFontSizeSp by liveFontSizeState
+        var findVisible by remember(state.path, state.loadVersion) { mutableStateOf(false) }
+        var findQuery by remember(state.path, state.loadVersion) { mutableStateOf("") }
+        var lastScrolledQuery by remember(state.path, state.loadVersion) { mutableStateOf("") }
+        var matchChunkIndices by remember(state.path, state.loadVersion) { mutableStateOf<List<Int>>(emptyList()) }
+        var activeMatchPos by remember(state.path, state.loadVersion) { mutableIntStateOf(0) }
+
         var isDirty by remember(state.path, state.loadVersion, state.initialContent) { mutableStateOf(false) }
-        var lineCount by remember(state.path, state.loadVersion, contentReady) {
-            mutableIntStateOf(if (contentReady) 1 else 0)
-        }
+        var lineCount by remember(state.path, state.loadVersion, contentReady) { mutableIntStateOf(0) }
         var charCount by remember(state.path, state.loadVersion, contentReady) {
             mutableIntStateOf(if (contentReady) state.initialContent.length else 0)
         }
 
-        if (contentReady) {
-            LaunchedEffect(textFieldState, state.initialContent) {
-                var initialPass = true
-                snapshotFlow { textFieldState.text }
-                    .collectLatest { chars ->
-                        val len = chars.length
-                        charCount = len
-                        val lenDiff = len != state.initialContent.length
-                        if (lenDiff) isDirty = true
-                        if (initialPass) {
-                            initialPass = false
-                        } else {
-                            delay(180L)
-                        }
-                        val text = chars.toString()
-                        val (lines, dirty) = withContext(Dispatchers.Default) {
-                            var nl = 1
-                            for (i in 0 until text.length) {
-                                if (text[i] == '\n') nl++
-                            }
-                            nl to (lenDiff || text != state.initialContent)
-                        }
-                        lineCount = lines
-                        isDirty = dirty
-                    }
+        val listState = rememberLazyListState()
+        val hScroll = rememberScrollState()
+        val scope = rememberCoroutineScope()
+
+        LaunchedEffect(contentReady, state.initialContent) {
+            if (!contentReady) return@LaunchedEffect
+            val (split, maxLen) = withContext(Dispatchers.Default) {
+                val c = FileManagerEngine.splitTextIntoChunks(state.initialContent)
+                c to FileManagerEngine.maxChunkLineLength(c)
+            }
+            chunks = split
+            maxLineChars = maxLen.coerceAtLeast(40)
+            lineCount = split.lastOrNull()?.let { it.startLine + it.lineCount - 1 } ?: 1
+            charCount = state.initialContent.length
+            isDirty = false
+            chunksReady = true
+            if (!state.readOnly && state.initialContent.isEmpty() && split.isNotEmpty()) {
+                editingChunkId = split.first().id
             }
         }
 
+        LaunchedEffect(findQuery, chunks) {
+            if (findQuery.isBlank() || chunks.isEmpty()) {
+                matchChunkIndices = emptyList()
+                activeMatchPos = 0
+                lastScrolledQuery = ""
+                return@LaunchedEffect
+            }
+            val queryChanged = findQuery != lastScrolledQuery
+            delay(120L)
+            val hits = withContext(Dispatchers.Default) {
+                FileManagerEngine.findMatchingChunkIndices(chunks, findQuery)
+            }
+            matchChunkIndices = hits
+            if (queryChanged) {
+                lastScrolledQuery = findQuery
+                activeMatchPos = 0
+                if (hits.isNotEmpty()) {
+                    listState.animateScrollToItem(hits.first())
+                }
+            } else {
+                activeMatchPos = if (hits.isEmpty()) 0 else activeMatchPos.coerceAtMost(hits.lastIndex)
+            }
+        }
+
+        fun mergedChunksSnapshot(): List<TextEditorChunk> {
+            val active = activeFieldState ?: return chunks
+            val liveText = active.second.text.toString()
+            return chunks.map { c -> if (c.id == active.first && c.text != liveText) c.copy(text = liveText) else c }
+        }
+
+        fun currentFullText(): String = FileManagerEngine.joinEditorChunks(mergedChunksSnapshot())
+
+        fun updateChunkText(chunkId: Long, newText: String) {
+            val cur = chunks
+            val idx = cur.indexOfFirst { it.id == chunkId }
+            if (idx < 0 || cur[idx].text == newText) return
+            val updated = cur.toMutableList()
+            updated[idx] = updated[idx].copy(text = newText)
+            val recomputed = FileManagerEngine.recomputeChunkLines(updated)
+            chunks = recomputed
+            lineCount = recomputed.lastOrNull()?.let { it.startLine + it.lineCount - 1 } ?: 1
+            val totalChars = recomputed.sumOf { it.text.length } + recomputed.dropLast(1).count { !it.joinsNextWithoutNewline }
+            charCount = totalChars
+            isDirty = totalChars != state.initialContent.length || FileManagerEngine.joinEditorChunks(recomputed) != state.initialContent
+        }
+
         val requestClose = {
-            val dirtyNow = contentReady && (isDirty || textFieldState.text.toString() != state.initialContent)
+            val dirtyNow = !state.readOnly && chunksReady && (isDirty || currentFullText() != state.initialContent)
             if (dirtyNow) confirmDiscard = true else onClose()
         }
 
@@ -1392,8 +1760,8 @@ private fun TextEditorDialog(
                         .fillMaxSize()
                         .safeDrawingPadding()
                         .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1402,28 +1770,48 @@ private fun TextEditorDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isDirty) "${state.fileName} *" else state.fileName,
+                                text = if (isDirty && !state.readOnly) "${state.fileName} *" else state.fileName,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = state.path,
+                                text = if (state.readOnly) "Read-only · ${state.path}" else state.path,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Button(
-                                onClick = { onSave(textFieldState.text.toString()) },
-                                enabled = contentReady && !state.saving && isDirty,
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (state.saving) "Saving..." else "Save")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (contentReady) {
+                                IconButton(
+                                    onClick = {
+                                        findVisible = !findVisible
+                                        if (!findVisible) findQuery = ""
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Find in file",
+                                        tint = if (findVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (!state.readOnly) {
+                                Button(
+                                    onClick = {
+                                        val full = currentFullText()
+                                        editingChunkId = null
+                                        onSave(full)
+                                    },
+                                    enabled = chunksReady && !state.saving && isDirty,
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (state.saving) "Saving..." else "Save")
+                                }
                             }
                             IconButton(onClick = requestClose) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Close editor")
@@ -1431,7 +1819,7 @@ private fun TextEditorDialog(
                         }
                     }
 
-                    if (state.loading || state.saving) {
+                    if (state.loading || state.saving || (contentReady && !chunksReady)) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
 
@@ -1443,62 +1831,249 @@ private fun TextEditorDialog(
                         )
                     }
 
-                    if (contentReady) {
+                    AnimatedVisibility(visible = contentReady && findVisible) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = findQuery,
+                                onValueChange = { findQuery = it },
+                                placeholder = { Text("Find in file...") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (matchChunkIndices.isEmpty()) "0/0" else "${activeMatchPos + 1}/${matchChunkIndices.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (matchChunkIndices.isNotEmpty()) {
+                                        val prev = if (activeMatchPos <= 0) matchChunkIndices.lastIndex else activeMatchPos - 1
+                                        activeMatchPos = prev
+                                        scope.launch { listState.animateScrollToItem(matchChunkIndices[prev]) }
+                                    }
+                                },
+                                enabled = matchChunkIndices.size > 1,
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match")
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (matchChunkIndices.isNotEmpty()) {
+                                        val next = (activeMatchPos + 1) % matchChunkIndices.size
+                                        activeMatchPos = next
+                                        scope.launch { listState.animateScrollToItem(matchChunkIndices[next]) }
+                                    }
+                                },
+                                enabled = matchChunkIndices.size > 1,
+                            ) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match")
+                            }
+                        }
+                    }
+
+                    if (chunksReady) {
+                        // Compact status + scale (zoom) + word wrap toolbar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "$lineCount line(s) · $charCount chars · UTF-8",
+                                text = "$lineCount ln · $charCount ch",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            FilterChip(
-                                selected = wordWrap,
-                                onClick = { wordWrap = !wordWrap },
-                                label = { Text("Wrap", maxLines = 1) },
-                                modifier = Modifier.heightIn(min = 32.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        val next = (liveFontSizeSp - 1f).coerceIn(
+                                            FileManagerEngine.EDITOR_MIN_FONT_SP,
+                                            FileManagerEngine.EDITOR_MAX_FONT_SP,
+                                        )
+                                        liveFontSizeSp = next
+                                        onFontSizeChange(next)
+                                    },
+                                    enabled = liveFontSizeSp > FileManagerEngine.EDITOR_MIN_FONT_SP,
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease font size", modifier = Modifier.size(18.dp))
+                                }
+                                TextButton(
+                                    onClick = {
+                                        liveFontSizeSp = FileManagerEngine.EDITOR_DEFAULT_FONT_SP
+                                        onFontSizeChange(FileManagerEngine.EDITOR_DEFAULT_FONT_SP)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) {
+                                    Text(
+                                        text = "${liveFontSizeSp.roundToInt()}sp",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val next = (liveFontSizeSp + 1f).coerceIn(
+                                            FileManagerEngine.EDITOR_MIN_FONT_SP,
+                                            FileManagerEngine.EDITOR_MAX_FONT_SP,
+                                        )
+                                        liveFontSizeSp = next
+                                        onFontSizeChange(next)
+                                    },
+                                    enabled = liveFontSizeSp < FileManagerEngine.EDITOR_MAX_FONT_SP,
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Increase font size", modifier = Modifier.size(18.dp))
+                                }
+                                FilterChip(
+                                    selected = wordWrap,
+                                    onClick = { wordWrap = !wordWrap },
+                                    label = { Text("Wrap", maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 32.dp),
+                                )
+                            }
+                        }
+
+                        if (!state.readOnly && editingChunkId == null && chunks.size > 1) {
+                            Text(
+                                text = "Tap any block to edit · Pinch or use -/+ to scale",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        val vScroll = rememberScrollState()
-                        val hScroll = rememberScrollState()
+
+                        val lineHeightSp = (liveFontSizeSp * 1.42f).sp
+                        val codeStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = liveFontSizeSp.sp,
+                            lineHeight = lineHeightSp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        val highlightBg = MaterialTheme.colorScheme.primaryContainer
+                        val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var zoomed = false
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            if (event.changes.count { it.pressed } >= 2) {
+                                                val zoom = event.calculateZoom()
+                                                if (abs(zoom - 1f) > 0.005f) {
+                                                    zoomed = true
+                                                    liveFontSizeSp = (liveFontSizeSp * zoom).coerceIn(
+                                                        FileManagerEngine.EDITOR_MIN_FONT_SP,
+                                                        FileManagerEngine.EDITOR_MAX_FONT_SP,
+                                                    )
+                                                    event.changes.forEach { if (it.pressed) it.consume() }
+                                                }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                        if (zoomed) {
+                                            val snapped = (liveFontSizeSp * 2f).roundToInt() / 2f
+                                            liveFontSizeSp = snapped
+                                            onFontSizeChange(snapped)
+                                        }
+                                    }
+                                },
                         ) {
-                            val fieldMod = if (wordWrap) {
-                                Modifier
-                                    .fillMaxSize()
-                                    .padding(12.dp)
-                            } else {
-                                Modifier
-                                    .fillMaxSize()
-                                    .horizontalScroll(hScroll)
-                                    .widthIn(min = 320.dp)
-                                    .padding(12.dp)
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val contentWidthDp = maxOf(
+                                    maxWidth,
+                                    (minOf(maxLineChars, 400) * liveFontSizeSp * 0.66f).dp + 32.dp,
+                                )
+                                val listModifier = if (wordWrap) {
+                                    Modifier.fillMaxSize()
+                                } else {
+                                    Modifier
+                                        .width(contentWidthDp)
+                                        .fillMaxHeight()
+                                }
+                                val listContent: @Composable () -> Unit = {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = listModifier,
+                                        contentPadding = PaddingValues(12.dp),
+                                    ) {
+                                        itemsIndexed(chunks, key = { _, chunk -> chunk.id }) { _, chunk ->
+                                            val isEditing = !state.readOnly && editingChunkId == chunk.id
+                                            if (isEditing) {
+                                                EditableCodeChunk(
+                                                    chunk = chunk,
+                                                    codeStyle = codeStyle,
+                                                    enabled = !state.saving,
+                                                    onBindState = { st -> activeFieldState = chunk.id to st },
+                                                    onUnbindState = {
+                                                        if (activeFieldState?.first == chunk.id) activeFieldState = null
+                                                    },
+                                                    onTextChange = { updated -> updateChunkText(chunk.id, updated) },
+                                                    onDone = { editingChunkId = null },
+                                                )
+                                            } else {
+                                                val styledText = remember(chunk.text, findQuery, highlightBg, highlightFg) {
+                                                    if (findQuery.isBlank()) {
+                                                        null
+                                                    } else {
+                                                        buildHighlightedText(chunk.text, findQuery, highlightBg, highlightFg)
+                                                    }
+                                                }
+                                                val chunkModifier = if (state.readOnly) {
+                                                    Modifier.fillMaxWidth()
+                                                } else {
+                                                    Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { editingChunkId = chunk.id }
+                                                }
+                                                if (state.readOnly) {
+                                                    SelectionContainer {
+                                                        if (styledText != null) {
+                                                            Text(text = styledText, style = codeStyle, modifier = chunkModifier)
+                                                        } else {
+                                                            Text(text = chunk.text, style = codeStyle, modifier = chunkModifier)
+                                                        }
+                                                    }
+                                                } else if (styledText != null) {
+                                                    Text(text = styledText, style = codeStyle, modifier = chunkModifier)
+                                                } else {
+                                                    Text(text = chunk.text, style = codeStyle, modifier = chunkModifier)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (wordWrap) {
+                                    listContent()
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .horizontalScroll(hScroll),
+                                    ) {
+                                        listContent()
+                                    }
+                                }
                             }
-                            BasicTextField(
-                                state = textFieldState,
-                                enabled = !state.saving,
-                                textStyle = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                ),
-                                lineLimits = TextFieldLineLimits.MultiLine(),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                scrollState = vScroll,
-                                modifier = fieldMod,
-                            )
                         }
-                    } else if (!state.loading) {
+                    } else if (!state.loading && state.loadFailed) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -1525,5 +2100,106 @@ private fun TextEditorDialog(
                 TextButton(onClick = { confirmDiscard = false }) { Text("Keep Editing") }
             },
         )
+    }
+}
+
+@Composable
+private fun EditableCodeChunk(
+    chunk: TextEditorChunk,
+    codeStyle: androidx.compose.ui.text.TextStyle,
+    enabled: Boolean,
+    onBindState: (TextFieldState) -> Unit,
+    onUnbindState: () -> Unit,
+    onTextChange: (String) -> Unit,
+    onDone: () -> Unit,
+) {
+    val fieldState = rememberTextFieldState(initialText = chunk.text)
+    val focusRequester = remember { FocusRequester() }
+
+    DisposableEffect(chunk.id, fieldState) {
+        onBindState(fieldState)
+        onDispose {
+            onTextChange(fieldState.text.toString())
+            onUnbindState()
+        }
+    }
+
+    LaunchedEffect(chunk.id) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    LaunchedEffect(fieldState) {
+        snapshotFlow { fieldState.text.toString() }
+            .collectLatest { text ->
+                onTextChange(text)
+            }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val endLine = chunk.startLine + chunk.lineCount - 1
+                Text(
+                    text = "Editing lines ${chunk.startLine}-$endLine",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                TextButton(
+                    onClick = {
+                        onTextChange(fieldState.text.toString())
+                        onDone()
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 36.dp),
+                ) {
+                    Text("Done")
+                }
+            }
+            BasicTextField(
+                state = fieldState,
+                enabled = enabled,
+                textStyle = codeStyle,
+                lineLimits = TextFieldLineLimits.MultiLine(),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+            )
+        }
+    }
+}
+
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightBg: androidx.compose.ui.graphics.Color,
+    highlightFg: androidx.compose.ui.graphics.Color,
+) = buildAnnotatedString {
+    append(text)
+    if (query.isEmpty()) return@buildAnnotatedString
+    var start = 0
+    while (start < text.length) {
+        val hit = text.indexOf(query, startIndex = start, ignoreCase = true)
+        if (hit < 0) break
+        addStyle(
+            style = SpanStyle(
+                background = highlightBg,
+                color = highlightFg,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            start = hit,
+            end = hit + query.length,
+        )
+        start = hit + query.length
     }
 }

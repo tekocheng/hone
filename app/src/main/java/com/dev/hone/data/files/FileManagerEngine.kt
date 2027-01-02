@@ -30,14 +30,19 @@ import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object FileManagerEngine {
     const val INTERNAL_STORAGE_PATH = "/storage/emulated/0"
-    const val MAX_TEXT_EDITOR_BYTES = 256 * 1024
+    const val MAX_TEXT_EDITOR_BYTES = 1024 * 1024
     const val MAX_STAGE_SHARE_BYTES = 50L * 1024L * 1024L
+    const val MAX_STAGE_ZIP_BROWSE_BYTES = 100L * 1024L * 1024L
     const val MAX_ZIP_EXTRACT_BYTES = 512L * 1024L * 1024L
+    const val EDITOR_MIN_FONT_SP = 8f
+    const val EDITOR_MAX_FONT_SP = 24f
+    const val EDITOR_DEFAULT_FONT_SP = 12f
 
     private val OCTAL_MODE_RE = Regex("^[0-7]{3,4}$")
     private val TIMESTAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
@@ -173,13 +178,385 @@ object FileManagerEngine {
     }
 
     fun sortEntries(entries: List<FileEntry>, sortBy: FileSortBy, order: SortOrder): List<FileEntry> {
-        val comparator = when (sortBy) {
-            FileSortBy.NAME -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-            FileSortBy.SIZE -> compareBy<FileEntry> { it.sizeBytes }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            FileSortBy.MODIFIED -> compareBy<FileEntry> { it.lastModifiedMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        val itemOrder = when (sortBy) {
+            FileSortBy.TYPE -> {
+                val extCmp = compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.extension }
+                compareBy<FileEntry> { it.extension.isEmpty() }
+                    .then(if (order == SortOrder.ASC) extCmp else extCmp.reversed())
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }
+            FileSortBy.NAME -> {
+                val cmp = compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+                if (order == SortOrder.ASC) cmp else cmp.reversed()
+            }
+            FileSortBy.SIZE -> {
+                val cmp = compareBy<FileEntry> { it.sizeBytes }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                if (order == SortOrder.ASC) cmp else cmp.reversed()
+            }
+            FileSortBy.MODIFIED -> {
+                val cmp = compareBy<FileEntry> { it.lastModifiedMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                if (order == SortOrder.ASC) cmp else cmp.reversed()
+            }
         }
-        val directed = if (order == SortOrder.ASC) comparator else comparator.reversed()
-        return entries.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.then(directed))
+        return entries.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.then(itemOrder))
+    }
+
+    fun defaultBookmarkLabel(path: String): String {
+        val norm = normalizePath(path)
+        return if (norm == "/") "Root /" else norm.substringAfterLast('/').ifBlank { norm }
+    }
+
+    fun encodeBookmarks(bookmarks: List<FolderBookmark>): String {
+        val encoder = Base64.getEncoder()
+        return bookmarks.mapNotNull { bm ->
+            val norm = runCatching { normalizePath(bm.path) }.getOrNull() ?: return@mapNotNull null
+            val label = bm.label.trim().ifBlank { defaultBookmarkLabel(norm) }
+            val bLabel = encoder.encodeToString(label.toByteArray(Charsets.UTF_8))
+            val bPath = encoder.encodeToString(norm.toByteArray(Charsets.UTF_8))
+            "$bLabel\t$bPath"
+        }.joinToString("\n")
+    }
+
+    fun decodeBookmarks(raw: String): List<FolderBookmark> {
+        if (raw.isBlank()) return emptyList()
+        val decoder = Base64.getDecoder()
+        val seen = HashSet<String>()
+        val out = mutableListOf<FolderBookmark>()
+        for (line in raw.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab <= 0 || tab + 1 >= line.length) continue
+            val label = runCatching {
+                String(decoder.decode(line.substring(0, tab)), Charsets.UTF_8)
+            }.getOrNull()?.trim().orEmpty()
+            val path = runCatching {
+                normalizePath(String(decoder.decode(line.substring(tab + 1)), Charsets.UTF_8))
+            }.getOrNull() ?: continue
+            if (seen.add(path)) {
+                out += FolderBookmark(
+                    label = label.ifBlank { defaultBookmarkLabel(path) },
+                    path = path,
+                )
+            }
+        }
+        return out
+    }
+
+    fun splitTextIntoChunks(
+        content: String,
+        maxLinesPerChunk: Int = 35,
+        maxCharsPerChunk: Int = 3_072,
+    ): List<TextEditorChunk> {
+        if (content.isEmpty()) {
+            return listOf(TextEditorChunk(id = 0L, text = "", startLine = 1, lineCount = 1))
+        }
+        val out = ArrayList<TextEditorChunk>()
+        var chunkId = 0L
+        var curStart = 0
+        var curLine = 1
+        var chunkStartLine = 1
+        var linesInChunk = 0
+        var i = 0
+        val len = content.length
+        while (i < len) {
+            val ch = content[i]
+            if (ch == '\n') {
+                linesInChunk++
+                val chunkLen = i - curStart
+                val hasMore = i + 1 < len
+                if ((linesInChunk >= maxLinesPerChunk || chunkLen >= maxCharsPerChunk) && hasMore) {
+                    out += TextEditorChunk(
+                        id = chunkId++,
+                        text = content.substring(curStart, i),
+                        startLine = chunkStartLine,
+                        lineCount = linesInChunk,
+                        joinsNextWithoutNewline = false,
+                    )
+                    curLine += linesInChunk
+                    chunkStartLine = curLine
+                    linesInChunk = 0
+                    curStart = i + 1
+                }
+                i++
+            } else if (i - curStart >= maxCharsPerChunk) {
+                val seg = content.substring(curStart, i)
+                out += TextEditorChunk(
+                    id = chunkId++,
+                    text = seg,
+                    startLine = chunkStartLine,
+                    lineCount = linesInChunk + 1,
+                    joinsNextWithoutNewline = true,
+                )
+                curLine += linesInChunk
+                chunkStartLine = curLine
+                linesInChunk = 0
+                curStart = i
+            } else {
+                i++
+            }
+        }
+        if (curStart < len || out.isEmpty()) {
+            val tail = content.substring(curStart)
+            var tailLines = 1
+            for (k in 0 until tail.length) {
+                if (tail[k] == '\n') tailLines++
+            }
+            out += TextEditorChunk(
+                id = chunkId++,
+                text = tail,
+                startLine = chunkStartLine,
+                lineCount = tailLines,
+                joinsNextWithoutNewline = false,
+            )
+        }
+        return out
+    }
+
+    fun joinEditorChunks(chunks: List<TextEditorChunk>): String {
+        if (chunks.isEmpty()) return ""
+        val sb = StringBuilder(chunks.sumOf { it.text.length + 1 })
+        chunks.forEachIndexed { idx, chunk ->
+            sb.append(chunk.text)
+            if (idx < chunks.lastIndex && !chunk.joinsNextWithoutNewline) {
+                sb.append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    fun recomputeChunkLines(chunks: List<TextEditorChunk>): List<TextEditorChunk> {
+        var line = 1
+        return chunks.map { chunk ->
+            var nl = 0
+            for (k in 0 until chunk.text.length) {
+                if (chunk.text[k] == '\n') nl++
+            }
+            val linesInText = nl + 1
+            val start = line
+            line += if (chunk.joinsNextWithoutNewline) nl else linesInText
+            if (chunk.startLine == start && chunk.lineCount == linesInText) {
+                chunk
+            } else {
+                chunk.copy(startLine = start, lineCount = linesInText)
+            }
+        }
+    }
+
+    fun findMatchingChunkIndices(chunks: List<TextEditorChunk>, query: String): List<Int> {
+        if (query.isEmpty()) return emptyList()
+        val matches = ArrayList<Int>()
+        chunks.forEachIndexed { idx, chunk ->
+            if (chunk.text.contains(query, ignoreCase = true)) {
+                matches += idx
+            }
+        }
+        return matches
+    }
+
+    fun maxChunkLineLength(chunks: List<TextEditorChunk>): Int {
+        var best = 0
+        var run = 0
+        for (chunk in chunks) {
+            for (ch in chunk.text) {
+                if (ch == '\n') {
+                    if (run > best) best = run
+                    run = 0
+                } else {
+                    run++
+                }
+            }
+            if (!chunk.joinsNextWithoutNewline) {
+                if (run > best) best = run
+                run = 0
+            }
+        }
+        if (run > best) best = run
+        return best
+    }
+
+    fun sanitizeZipEntryPath(raw: String): String? {
+        if (raw.contains('\u0000') || raw.contains('\n') || raw.contains('\r')) return null
+        val normalized = raw.replace('\\', '/').trim('/')
+        if (normalized.isEmpty()) return ""
+        val parts = ArrayList<String>()
+        for (seg in normalized.split('/')) {
+            when {
+                seg.isEmpty() || seg == "." -> Unit
+                seg == ".." -> return null
+                else -> parts += seg
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    fun zipBreadcrumbSegments(archiveName: String, innerPath: String): List<Pair<String, String>> {
+        val normInner = sanitizeZipEntryPath(innerPath).orEmpty()
+        if (normInner.isEmpty()) return listOf(archiveName to "")
+        val result = mutableListOf(archiveName to "")
+        val acc = StringBuilder()
+        for (part in normInner.split('/')) {
+            if (acc.isNotEmpty()) acc.append('/')
+            acc.append(part)
+            result += part to acc.toString()
+        }
+        return result
+    }
+
+    fun listZipDirectoryDirect(zipFile: File, innerPath: String = ""): DirectoryListing {
+        val normInner = sanitizeZipEntryPath(innerPath)
+            ?: return DirectoryListing(path = "", backend = FileAccessBackend.DIRECT, loaded = false, error = "Invalid archive path.")
+        if (!zipFile.isFile) {
+            return DirectoryListing(path = normInner, backend = FileAccessBackend.DIRECT, loaded = false, error = "ZIP archive not found.")
+        }
+        return runCatching {
+            val prefix = if (normInner.isEmpty()) "" else "$normInner/"
+            val children = LinkedHashMap<String, FileEntry>()
+            ZipFile(zipFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val clean = sanitizeZipEntryPath(entry.name) ?: continue
+                    if (clean.isEmpty()) continue
+                    if (prefix.isNotEmpty() && !clean.startsWith(prefix)) continue
+                    val rel = if (prefix.isEmpty()) clean else clean.removePrefix(prefix)
+                    if (rel.isEmpty()) continue
+                    val slashIdx = rel.indexOf('/')
+                    val mtime = entry.time.takeIf { it > 0L } ?: 0L
+                    if (slashIdx >= 0 || entry.isDirectory) {
+                        val dirName = if (slashIdx >= 0) rel.substring(0, slashIdx) else rel
+                        if (dirName.isEmpty()) continue
+                        val dirPath = if (prefix.isEmpty()) dirName else "$prefix$dirName"
+                        val existing = children[dirName]
+                        if (existing == null || !existing.isDirectory) {
+                            children[dirName] = FileEntry(
+                                name = dirName,
+                                path = dirPath,
+                                isDirectory = true,
+                                sizeBytes = 0L,
+                                lastModifiedMs = mtime,
+                            )
+                        } else if (existing.lastModifiedMs <= 0L && mtime > 0L) {
+                            children[dirName] = existing.copy(lastModifiedMs = mtime)
+                        }
+                    } else {
+                        val filePath = if (prefix.isEmpty()) rel else "$prefix$rel"
+                        if (children[rel]?.isDirectory != true) {
+                            children[rel] = FileEntry(
+                                name = rel,
+                                path = filePath,
+                                isDirectory = false,
+                                sizeBytes = entry.size.coerceAtLeast(0L),
+                                lastModifiedMs = mtime,
+                            )
+                        }
+                    }
+                }
+            }
+            DirectoryListing(
+                path = normInner,
+                entries = children.values.toList(),
+                backend = FileAccessBackend.DIRECT,
+                loaded = true,
+            )
+        }.getOrElse { err ->
+            DirectoryListing(
+                path = normInner,
+                backend = FileAccessBackend.DIRECT,
+                loaded = false,
+                error = err.message?.takeIf { it.isNotBlank() } ?: "Could not read ZIP archive.",
+            )
+        }
+    }
+
+    fun readZipEntryTextDirect(zipFile: File, entryPath: String): Result<String> = runCatching {
+        val target = sanitizeZipEntryPath(entryPath)?.takeIf { it.isNotEmpty() }
+            ?: error("Invalid archive entry path.")
+        require(zipFile.isFile) { "ZIP archive not found." }
+        ZipFile(zipFile).use { zip ->
+            val match = findZipEntry(zip, target) ?: error("Entry not found inside ZIP.")
+            if (match.isDirectory) error("Cannot open a directory in text viewer.")
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            zip.getInputStream(match).use { input ->
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_TEXT_EDITOR_BYTES) {
+                        error("File exceeds ${MAX_TEXT_EDITOR_BYTES / 1024} KiB viewer limit.")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            val bytes = out.toByteArray()
+            if (bytes.any { it == 0.toByte() }) {
+                throw IllegalArgumentException("Binary file cannot be opened in the text viewer.")
+            }
+            bytes.toString(Charsets.UTF_8)
+        }
+    }
+
+    fun extractZipEntriesDirect(zipFile: File, entryPaths: List<String>, destDir: File): Result<Int> = runCatching {
+        require(zipFile.isFile) { "ZIP archive not found." }
+        val cleanTargets = entryPaths.mapNotNull { sanitizeZipEntryPath(it)?.takeIf { p -> p.isNotEmpty() } }.distinct()
+        require(cleanTargets.isNotEmpty()) { "Select at least one archive entry to extract." }
+        if (Files.isSymbolicLink(destDir.toPath())) error("Refusing to extract through symlink destination.")
+        if (destDir.exists() && !destDir.isDirectory) error("Destination exists and is not a folder.")
+        destDir.mkdirs()
+        val canonicalDest = destDir.canonicalPath + File.separator
+        var extracted = 0
+        var totalBytes = 0L
+        val buffer = ByteArray(8192)
+        ZipFile(zipFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                val clean = sanitizeZipEntryPath(entry.name) ?: continue
+                if (clean.isEmpty()) continue
+                val matchedRoot = cleanTargets.firstOrNull { tgt ->
+                    clean == tgt || clean.startsWith("$tgt/")
+                } ?: continue
+                val baseParent = matchedRoot.substringBeforeLast('/', "")
+                val relOut = if (baseParent.isEmpty()) clean else clean.removePrefix("$baseParent/")
+                if (relOut.isEmpty()) continue
+                val outFile = File(destDir, relOut)
+                val canonicalOut = outFile.canonicalPath
+                if (canonicalOut != destDir.canonicalPath && !canonicalOut.startsWith(canonicalDest)) {
+                    error("Blocked unsafe ZIP entry path: ${entry.name}")
+                }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    zip.getInputStream(entry).use { input ->
+                        BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n <= 0) break
+                                totalBytes += n
+                                if (totalBytes > MAX_ZIP_EXTRACT_BYTES) {
+                                    error("ZIP extraction exceeded safety size cap.")
+                                }
+                                bos.write(buffer, 0, n)
+                            }
+                        }
+                    }
+                }
+                extracted++
+            }
+        }
+        if (extracted == 0) error("Selected entry was not found in archive.")
+        extracted
+    }
+
+    private fun findZipEntry(zip: ZipFile, normalizedPath: String): ZipEntry? {
+        zip.getEntry(normalizedPath)?.let { if (!it.isDirectory) return it }
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (!e.isDirectory && sanitizeZipEntryPath(e.name) == normalizedPath) return e
+        }
+        return null
     }
 
     fun formatTimestamp(millis: Long): String {
@@ -1098,6 +1475,37 @@ object FileManagerEngine {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
     }
 
+    private fun pruneShareSlots(shareDir: File) {
+        // Keep recent staged shares valid for receiving apps; prune entries older than 1h or beyond latest 5.
+        val now = System.currentTimeMillis()
+        shareDir.listFiles()?.sortedByDescending { it.lastModified() }?.forEachIndexed { idx, item ->
+            if (idx >= 4 || (now - item.lastModified()) > 3_600_000L) {
+                runCatching { item.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun launchFileIntent(context: Context, file: File, share: Boolean): Result<Unit> = runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val mime = resolveMimeType(file.name)
+        val intent = if (share) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.let {
+                Intent.createChooser(it, "Share ${file.name}")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
     private suspend fun prepareShareableFile(
         context: Context,
         path: String,
@@ -1115,14 +1523,7 @@ object FileManagerEngine {
                 return@withContext Result.failure(IllegalStateException("Cannot share file outside internal storage without Root/Shizuku."))
             }
             val shareDir = File(stageBaseDir(context), "shared").apply { mkdirs() }
-            // Keep recent staged shares valid for receiving apps; prune entries older than 1h or beyond latest 5.
-            val now = System.currentTimeMillis()
-            val existing = shareDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
-            existing.forEachIndexed { idx, item ->
-                if (idx >= 4 || (now - item.lastModified()) > 3_600_000L) {
-                    runCatching { item.deleteRecursively() }
-                }
-            }
+            pruneShareSlots(shareDir)
             val slotDir = File(shareDir, "s_${System.nanoTime()}").apply { mkdirs() }
             val staged = File(slotDir, direct.name.ifBlank { "file" })
             val qSrc = ShellRunner.shellQuote(norm)
@@ -1142,6 +1543,222 @@ object FileManagerEngine {
             }
         }
 
+    suspend fun prepareReadableZipFile(
+        context: Context,
+        zipPath: String,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        useShell: Boolean,
+        hasShell: Boolean,
+    ): Result<Pair<File, Boolean>> = withContext(Dispatchers.IO) {
+        if (!existingLocalPath.isNullOrBlank()) {
+            val existing = File(existingLocalPath)
+            if (existing.isFile && existing.canRead()) {
+                return@withContext Result.success(existing to existingIsStaged)
+            }
+        }
+        val norm = normalizePath(zipPath)
+        val direct = File(norm)
+        if ((!useShell || !isRestrictedInternalSubdir(norm)) && direct.isFile && direct.canRead()) {
+            return@withContext Result.success(direct to false)
+        }
+        if (!hasShell) {
+            return@withContext Result.failure(IllegalStateException("ZIP archive cannot be read directly without Root/Shizuku."))
+        }
+        val browseDir = File(stageBaseDir(context), "zip_browse").apply { mkdirs() }
+        // Keep only latest staged archives to avoid accumulating temp copies.
+        browseDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach {
+            runCatching { it.delete() }
+        }
+        val staged = File(browseDir, "z_${System.nanoTime()}.zip")
+        val qSrc = ShellRunner.shellQuote(norm)
+        val qDst = ShellRunner.shellQuote(staged.absolutePath)
+        val script = """
+            sz="${'$'}(stat -c '%s' $qSrc 2>/dev/null || echo 0)"
+            case "${'$'}sz" in ''|*[!0-9]*) sz=0 ;; esac
+            if [ "${'$'}sz" -gt $MAX_STAGE_ZIP_BROWSE_BYTES ]; then echo "Archive exceeds 100 MiB root browse staging limit. Copy to /sdcard or extract directly."; exit 2; fi
+            cp -- $qSrc $qDst 2>&1 || exit 1
+            chmod 0644 $qDst 2>/dev/null || true
+        """.trimIndent()
+        val (rc, lines) = ShellRunner.runShellCaptureChecked(script, timeoutSeconds = 60L)
+        if (rc == 0 && staged.isFile) {
+            Result.success(staged to true)
+        } else {
+            staged.delete()
+            Result.failure(IllegalStateException(lines.firstOrNull { it.isNotBlank() } ?: "Could not read ZIP archive via shell."))
+        }
+    }
+
+    suspend fun listZipDirectory(
+        context: Context,
+        zipPath: String,
+        innerPath: String,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        useShell: Boolean,
+        hasShell: Boolean,
+    ): Triple<DirectoryListing, String?, Boolean> = withContext(Dispatchers.IO) {
+        val prepared = prepareReadableZipFile(
+            context = context,
+            zipPath = zipPath,
+            existingLocalPath = existingLocalPath,
+            existingIsStaged = existingIsStaged,
+            useShell = useShell,
+            hasShell = hasShell,
+        )
+        prepared.fold(
+            onSuccess = { (file, staged) ->
+                val listing = listZipDirectoryDirect(file, innerPath)
+                Triple(listing, file.absolutePath, staged)
+            },
+            onFailure = { err ->
+                Triple(
+                    DirectoryListing(
+                        path = sanitizeZipEntryPath(innerPath).orEmpty(),
+                        backend = if (useShell) FileAccessBackend.SHELL else FileAccessBackend.DIRECT,
+                        loaded = false,
+                        error = err.message ?: "Could not open ZIP archive.",
+                    ),
+                    existingLocalPath,
+                    existingIsStaged,
+                )
+            },
+        )
+    }
+
+    suspend fun readZipEntryText(
+        context: Context,
+        zipPath: String,
+        entryPath: String,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        useShell: Boolean,
+        hasShell: Boolean,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val (localFile, staged) = prepareReadableZipFile(
+            context = context,
+            zipPath = zipPath,
+            existingLocalPath = existingLocalPath,
+            existingIsStaged = existingIsStaged,
+            useShell = useShell,
+            hasShell = hasShell,
+        ).getOrElse { return@withContext Result.failure(it) }
+        try {
+            readZipEntryTextDirect(localFile, entryPath)
+        } finally {
+            if (staged && existingLocalPath == null) localFile.delete()
+        }
+    }
+
+    suspend fun extractZipEntries(
+        context: Context,
+        zipPath: String,
+        entryPaths: List<String>,
+        destDir: String,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        useShell: Boolean,
+        hasShell: Boolean,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val (localFile, stagedNow) = prepareReadableZipFile(
+            context = context,
+            zipPath = zipPath,
+            existingLocalPath = existingLocalPath,
+            existingIsStaged = existingIsStaged,
+            useShell = useShell,
+            hasShell = hasShell,
+        ).getOrElse { return@withContext Result.failure(it) }
+        val normDest = normalizePath(destDir)
+        val destFolder = File(normDest)
+        val canDirectDest = !useShell || (
+            !isRestrictedInternalSubdir(normDest) &&
+                (destFolder.canWrite() || destFolder.parentFile?.canWrite() == true)
+            )
+        try {
+            if (canDirectDest) {
+                return@withContext extractZipEntriesDirect(localFile, entryPaths, destFolder)
+            }
+            if (!hasShell) {
+                return@withContext Result.failure(IllegalStateException("Root or Shizuku is required to extract into $normDest."))
+            }
+            val stageRoot = File(stageBaseDir(context), "unzip_part_${System.nanoTime()}").apply { mkdirs() }
+            try {
+                val count = extractZipEntriesDirect(localFile, entryPaths, stageRoot).getOrElse {
+                    return@withContext Result.failure(it)
+                }
+                val qOut = ShellRunner.shellQuote(stageRoot.absolutePath)
+                val qDst = ShellRunner.shellQuote(normDest)
+                val (mvRc, mvLines) = ShellRunner.runShellCaptureChecked(
+                    "mkdir -p $qDst && cp -r -- $qOut/. $qDst/ 2>&1",
+                    timeoutSeconds = 60L,
+                )
+                if (mvRc == 0) Result.success(count)
+                else Result.failure(IllegalStateException(mvLines.firstOrNull { it.isNotBlank() } ?: "Could not move extracted files."))
+            } finally {
+                stageRoot.deleteRecursively()
+            }
+        } finally {
+            if (stagedNow && existingLocalPath == null) localFile.delete()
+        }
+    }
+
+    suspend fun launchOpenOrShareZipEntry(
+        context: Context,
+        zipPath: String,
+        entryPath: String,
+        existingLocalPath: String?,
+        existingIsStaged: Boolean,
+        share: Boolean,
+        useShell: Boolean,
+        hasShell: Boolean,
+    ): Result<Unit> {
+        val stagedFile = withContext(Dispatchers.IO) {
+            val cleanEntry = sanitizeZipEntryPath(entryPath)?.takeIf { it.isNotEmpty() }
+                ?: return@withContext Result.failure(IllegalArgumentException("Invalid archive entry."))
+            val (localZip, stagedNow) = prepareReadableZipFile(
+                context = context,
+                zipPath = zipPath,
+                existingLocalPath = existingLocalPath,
+                existingIsStaged = existingIsStaged,
+                useShell = useShell,
+                hasShell = hasShell,
+            ).getOrElse { return@withContext Result.failure(it) }
+            try {
+                val shareDir = File(stageBaseDir(context), "shared").apply { mkdirs() }
+                pruneShareSlots(shareDir)
+                val slotDir = File(shareDir, "z_${System.nanoTime()}").apply { mkdirs() }
+                val outName = cleanEntry.substringAfterLast('/').ifBlank { "entry" }
+                val outFile = File(slotDir, outName)
+                runCatching {
+                    ZipFile(localZip).use { zip ->
+                        val match = findZipEntry(zip, cleanEntry) ?: error("Entry not found inside ZIP.")
+                        if (match.isDirectory) error("Cannot open a folder externally.")
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        zip.getInputStream(match).use { input ->
+                            BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    total += n
+                                    if (total > MAX_STAGE_SHARE_BYTES) {
+                                        error("Archive entry exceeds 50 MiB open/share limit.")
+                                    }
+                                    bos.write(buf, 0, n)
+                                }
+                            }
+                        }
+                    }
+                    outFile
+                }.onFailure { slotDir.deleteRecursively() }
+            } finally {
+                if (stagedNow && existingLocalPath == null) localZip.delete()
+            }
+        }.getOrElse { return Result.failure(it) }
+
+        return launchFileIntent(context, stagedFile, share)
+    }
+
     suspend fun launchOpenOrShare(
         context: Context,
         path: String,
@@ -1150,25 +1767,6 @@ object FileManagerEngine {
         hasShell: Boolean = useShell,
     ): Result<Unit> {
         val file = prepareShareableFile(context, path, useShell, hasShell).getOrElse { return Result.failure(it) }
-        return runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val mime = resolveMimeType(file.name)
-            val intent = if (share) {
-                Intent(Intent.ACTION_SEND).apply {
-                    type = mime
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }.let {
-                    Intent.createChooser(it, "Share ${file.name}")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            } else {
-                Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mime)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }
+        return launchFileIntent(context, file, share)
     }
 }
