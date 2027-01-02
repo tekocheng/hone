@@ -96,6 +96,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -103,11 +104,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -125,13 +129,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -139,6 +147,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dev.hone.data.dexopt.DexoptEngine
+import com.dev.hone.data.files.CodeSyntaxHighlighter
 import com.dev.hone.data.files.FileClipboardMode
 import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
@@ -146,6 +155,8 @@ import com.dev.hone.data.files.FileProperties
 import com.dev.hone.data.files.FileSortBy
 import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
+import com.dev.hone.data.files.SyntaxLanguage
+import com.dev.hone.data.files.SyntaxTokenType
 import com.dev.hone.data.files.TextEditorChunk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -155,7 +166,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun FilesTab(
     state: HoneUiState,
@@ -182,7 +193,11 @@ fun FilesTab(
 
     val canGoUp = inZip || (currentPath != "/" && (state.privilege.hasShell || currentPath != FileManagerEngine.INTERNAL_STORAGE_PATH))
 
-    BackHandler(enabled = fm.editor == null && (fm.selectedPaths.isNotEmpty() || fm.searchActive || canGoUp)) {
+    BackHandler(
+        enabled = state.activeTab == HoneTab.FILES &&
+            fm.editor == null &&
+            (fm.selectedPaths.isNotEmpty() || fm.searchActive || canGoUp),
+    ) {
         when {
             fm.selectedPaths.isNotEmpty() -> viewModel.clearFileSelection()
             fm.searchActive -> viewModel.setFileSearchActive(false)
@@ -192,6 +207,7 @@ fun FilesTab(
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var addMenuExpanded by remember { mutableStateOf(false) }
+    var bookmarksSheetOpen by remember { mutableStateOf(false) }
     var manageBookmarkTarget by remember { mutableStateOf<FolderBookmark?>(null) }
     val breadcrumbScroll = rememberScrollState()
     val segments = remember(zipCtx, currentPath) {
@@ -214,7 +230,7 @@ fun FilesTab(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Quick shortcuts + user folder bookmarks (long-press custom bookmarks to rename/remove)
+        // Quick built-in storage shortcuts (custom folder bookmarks live in the Bookmarks sheet)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -223,49 +239,8 @@ fun FilesTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val internalPath = FileManagerEngine.INTERNAL_STORAGE_PATH
-            if (internalPath !in bookmarkedPaths) {
-                FilterChip(
-                    selected = !inZip && currentPath == internalPath,
-                    onClick = { viewModel.openDirectory(internalPath) },
-                    label = { Text("Internal", maxLines = 1) },
-                    modifier = Modifier.heightIn(min = 40.dp),
-                )
-            }
-            fm.bookmarks.forEach { bm ->
-                val active = !inZip && currentPath == bm.path
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                    border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .combinedClickable(
-                            onClick = { viewModel.openDirectory(bm.path) },
-                            onLongClick = { manageBookmarkTarget = bm },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bookmark,
-                            contentDescription = null,
-                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = bm.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            val builtInTail = buildList {
+            val quickShortcuts = buildList {
+                add("Internal" to internalPath)
                 add("Download" to "$internalPath/Download")
                 add("Android/data" to "$internalPath/Android/data")
                 if (state.privilege.hasShell) {
@@ -273,8 +248,7 @@ fun FilesTab(
                     add("/data" to "/data")
                 }
             }
-            builtInTail.forEach { (label, targetPath) ->
-                if (targetPath in bookmarkedPaths) return@forEach
+            quickShortcuts.forEach { (label, targetPath) ->
                 val active = !inZip && currentPath == targetPath
                 FilterChip(
                     selected = active,
@@ -469,14 +443,12 @@ fun FilesTab(
                     }
                 }
             }
-            if (!inZip) {
-                IconButton(onClick = { viewModel.toggleBookmark(currentPath) }) {
-                    Icon(
-                        imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        contentDescription = if (isCurrentBookmarked) "Remove folder bookmark" else "Bookmark current folder",
-                        tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            IconButton(onClick = { bookmarksSheetOpen = true }) {
+                Icon(
+                    imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                    contentDescription = "Folder bookmarks",
+                    tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             IconButton(onClick = { viewModel.setFileSearchActive(!fm.searchActive) }) {
                 Icon(
@@ -718,145 +690,170 @@ fun FilesTab(
             }
         }
 
-        // Main directory contents with directional slide/fade transition and per-folder scroll restore
-        AnimatedContent(
-            targetState = listing,
-            contentKey = { Triple(zipCtx?.archivePath, it.path, Pair(it.loaded, it.error.isNotBlank())) },
-            transitionSpec = {
-                val dir = fm.navigationDirection
-                val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
-                val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(120, easing = FastOutSlowInEasing)
-                if (dir > 0) {
-                    (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { it / 10 })
-                        .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { -it / 12 })
-                } else if (dir < 0) {
-                    (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { -it / 10 })
-                        .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { it / 12 })
-                } else {
-                    fadeIn(tween(130)).togetherWith(fadeOut(tween(90)))
-                }
+        // Main directory contents with pull-to-refresh, directional slide/fade transition, and per-folder scroll restore
+        var isPullRefreshing by remember { mutableStateOf(false) }
+        LaunchedEffect(fm.loading) {
+            if (!fm.loading) isPullRefreshing = false
+        }
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = {
+                isPullRefreshing = true
+                viewModel.refreshCurrentDirectory()
             },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            label = "fm_directory_listing",
-        ) { pageListing ->
-            val pageEntries = remember(pageListing.entries, fm.showHidden, fm.query) {
-                val q = fm.query.trim()
-                pageListing.entries.filter { entry ->
-                    (fm.showHidden || !entry.isHidden) &&
-                        (q.isEmpty() || entry.name.contains(q, ignoreCase = true))
-                }
-            }
-            when {
-                fm.loading && !pageListing.loaded -> {
-                    Text(
-                        text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${pageListing.path}...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                pageListing.error.isNotBlank() -> {
-                    val needsStorage = !inZip && FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
-                    EmptyStateSurface(
-                        title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
-                        body = pageListing.error,
-                        actionLabel = when {
-                            inZip -> "Close Archive"
-                            needsStorage -> "Grant Storage Access"
-                            else -> "Retry"
-                        },
-                        onAction = when {
-                            inZip -> ({ viewModel.closeZipArchive() })
-                            needsStorage -> onRequestStorageAccess
-                            else -> ({ viewModel.refreshCurrentDirectory() })
-                        },
-                    )
-                }
-                pageEntries.isEmpty() -> {
-                    EmptyStateSurface(
-                        title = when {
-                            fm.query.isNotBlank() -> "No matching items"
-                            inZip -> "Empty archive folder"
-                            else -> "Empty folder"
-                        },
-                        body = when {
-                            fm.query.isNotBlank() -> "No item here matches '${fm.query}'."
-                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> "This folder only contains hidden dotfiles."
-                            inZip -> "This archive directory does not contain any entries."
-                            else -> "Create a new folder or file, or paste copied items here."
-                        },
-                        actionLabel = when {
-                            fm.query.isNotBlank() -> "Clear Search"
-                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> "Show Hidden Files"
-                            inZip -> "Close Archive"
-                            else -> "New Folder"
-                        },
-                        onAction = when {
-                            fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
-                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
-                            inZip -> ({ viewModel.closeZipArchive() })
-                            else -> ({ viewModel.openCreateDialog(isDirectory = true) })
-                        },
-                    )
-                }
-                else -> {
-                    val scrollKey = if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
-                    val listState = remember(scrollKey) {
-                        val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
-                        LazyListState(savedIndex, savedOffset)
+        ) {
+            AnimatedContent(
+                targetState = listing,
+                contentKey = { Triple(zipCtx?.archivePath, it.path, Pair(it.loaded, it.error.isNotBlank())) },
+                transitionSpec = {
+                    val dir = fm.navigationDirection
+                    val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
+                    val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(120, easing = FastOutSlowInEasing)
+                    if (dir > 0) {
+                        (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { it / 10 })
+                            .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { -it / 12 })
+                    } else if (dir < 0) {
+                        (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { -it / 10 })
+                            .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { it / 12 })
+                    } else {
+                        fadeIn(tween(130)).togetherWith(fadeOut(tween(90)))
                     }
-                    DisposableEffect(scrollKey) {
-                        onDispose {
-                            viewModel.saveFolderScroll(
-                                scrollKey,
-                                listState.firstVisibleItemIndex,
-                                listState.firstVisibleItemScrollOffset,
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "fm_directory_listing",
+            ) { pageListing ->
+                val pageEntries = remember(pageListing.entries, fm.showHidden, fm.query) {
+                    val q = fm.query.trim()
+                    pageListing.entries.filter { entry ->
+                        (fm.showHidden || !entry.isHidden) &&
+                            (q.isEmpty() || entry.name.contains(q, ignoreCase = true))
+                    }
+                }
+                when {
+                    !pageListing.loaded && pageListing.error.isBlank() -> {
+                        Text(
+                            text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${pageListing.path}...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    pageListing.error.isNotBlank() -> {
+                        val needsStorage = !inZip && FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            EmptyStateSurface(
+                                title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
+                                body = pageListing.error,
+                                actionLabel = when {
+                                    inZip -> "Close Archive"
+                                    needsStorage -> "Grant Storage Access"
+                                    else -> "Retry"
+                                },
+                                onAction = when {
+                                    inZip -> ({ viewModel.closeZipArchive() })
+                                    needsStorage -> onRequestStorageAccess
+                                    else -> ({ viewModel.refreshCurrentDirectory() })
+                                },
                             )
                         }
                     }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(bottom = 14.dp),
-                    ) {
-                        items(pageEntries, key = { it.path }) { entry ->
-                            val isSelected = entry.path in fm.selectedPaths
-                            FileRow(
-                                entry = entry,
-                                selected = isSelected,
-                                selectionMode = fm.selectedPaths.isNotEmpty(),
-                                inZipArchive = inZip,
-                                isBookmarked = !inZip && entry.isDirectory && entry.path in bookmarkedPaths,
-                                onClick = { viewModel.onFileEntryClick(entry) },
-                                onLongClick = { viewModel.toggleFileSelection(entry.path) },
-                                onOpenExternal = {
-                                    if (inZip) viewModel.openOrShareZipEntry(entry, share = false)
-                                    else viewModel.openOrShareFile(entry, share = false)
+                    pageEntries.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            EmptyStateSurface(
+                                title = when {
+                                    fm.query.isNotBlank() -> "No matching items"
+                                    inZip -> "Empty archive folder"
+                                    else -> "Empty folder"
                                 },
-                                onEditText = {
-                                    if (inZip) viewModel.openZipTextEntry(entry)
-                                    else viewModel.openTextEditor(entry)
+                                body = when {
+                                    fm.query.isNotBlank() -> "No item here matches '${fm.query}'."
+                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> "This folder only contains hidden dotfiles."
+                                    inZip -> "This archive directory does not contain any entries."
+                                    else -> "Create a new folder or file, or paste copied items here."
                                 },
-                                onShare = {
-                                    if (inZip) viewModel.openOrShareZipEntry(entry, share = true)
-                                    else viewModel.openOrShareFile(entry, share = true)
+                                actionLabel = when {
+                                    fm.query.isNotBlank() -> "Clear Search"
+                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> "Show Hidden Files"
+                                    inZip -> "Close Archive"
+                                    else -> "New Folder"
                                 },
-                                onOpenZip = { viewModel.openZipArchive(entry) },
-                                onToggleBookmark = { viewModel.toggleBookmark(entry.path, entry.name) },
-                                onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
-                                onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
-                                onRename = { viewModel.openRenameDialog(entry) },
-                                onCompress = { viewModel.openCompressDialog(listOf(entry)) },
-                                onExtract = {
-                                    if (inZip) viewModel.extractZipEntriesToArchiveFolder(listOf(entry.path))
-                                    else viewModel.openExtractDialog(entry)
+                                onAction = when {
+                                    fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
+                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
+                                    inZip -> ({ viewModel.closeZipArchive() })
+                                    else -> ({ viewModel.openCreateDialog(isDirectory = true) })
                                 },
-                                onChmod = { viewModel.openChmodDialog(entry) },
-                                onProperties = { viewModel.openPropertiesDialog(entry) },
-                                onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
                             )
+                        }
+                    }
+                    else -> {
+                        val scrollKey = if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
+                        val listState = remember(scrollKey) {
+                            val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
+                            LazyListState(savedIndex, savedOffset)
+                        }
+                        DisposableEffect(scrollKey) {
+                            onDispose {
+                                viewModel.saveFolderScroll(
+                                    scrollKey,
+                                    listState.firstVisibleItemIndex,
+                                    listState.firstVisibleItemScrollOffset,
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 14.dp),
+                        ) {
+                            items(pageEntries, key = { it.path }) { entry ->
+                                val isSelected = entry.path in fm.selectedPaths
+                                FileRow(
+                                    entry = entry,
+                                    selected = isSelected,
+                                    selectionMode = fm.selectedPaths.isNotEmpty(),
+                                    inZipArchive = inZip,
+                                    isBookmarked = !inZip && entry.isDirectory && entry.path in bookmarkedPaths,
+                                    onClick = { viewModel.onFileEntryClick(entry) },
+                                    onLongClick = { viewModel.toggleFileSelection(entry.path) },
+                                    onOpenExternal = {
+                                        if (inZip) viewModel.openOrShareZipEntry(entry, share = false)
+                                        else viewModel.openOrShareFile(entry, share = false)
+                                    },
+                                    onEditText = {
+                                        if (inZip) viewModel.openZipTextEntry(entry)
+                                        else viewModel.openTextEditor(entry)
+                                    },
+                                    onShare = {
+                                        if (inZip) viewModel.openOrShareZipEntry(entry, share = true)
+                                        else viewModel.openOrShareFile(entry, share = true)
+                                    },
+                                    onOpenZip = { viewModel.openZipArchive(entry) },
+                                    onToggleBookmark = { viewModel.toggleBookmark(entry.path, entry.name) },
+                                    onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
+                                    onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
+                                    onRename = { viewModel.openRenameDialog(entry) },
+                                    onCompress = { viewModel.openCompressDialog(listOf(entry)) },
+                                    onExtract = {
+                                        if (inZip) viewModel.extractZipEntriesToArchiveFolder(listOf(entry.path))
+                                        else viewModel.openExtractDialog(entry)
+                                    },
+                                    onChmod = { viewModel.openChmodDialog(entry) },
+                                    onProperties = { viewModel.openPropertiesDialog(entry) },
+                                    onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
+                                )
+                            }
                         }
                     }
                 }
@@ -865,6 +862,28 @@ fun FilesTab(
     }
 
     // --- File Manager Dialogs ---
+
+    if (bookmarksSheetOpen) {
+        BookmarksBottomSheet(
+            bookmarks = fm.bookmarks,
+            currentPath = if (inZip) null else currentPath,
+            isCurrentBookmarked = isCurrentBookmarked,
+            onToggleCurrent = {
+                if (!inZip) viewModel.toggleBookmark(currentPath)
+            },
+            onOpenBookmark = { bm ->
+                bookmarksSheetOpen = false
+                viewModel.openDirectory(bm.path)
+            },
+            onEditBookmark = { bm ->
+                manageBookmarkTarget = bm
+            },
+            onRemoveBookmark = { bm ->
+                viewModel.removeBookmark(bm.path)
+            },
+            onDismiss = { bookmarksSheetOpen = false },
+        )
+    }
 
     manageBookmarkTarget?.let { bm ->
         ManageBookmarkDialog(
@@ -1579,6 +1598,148 @@ private fun ExtractZipDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BookmarksBottomSheet(
+    bookmarks: List<FolderBookmark>,
+    currentPath: String?,
+    isCurrentBookmarked: Boolean,
+    onToggleCurrent: () -> Unit,
+    onOpenBookmark: (FolderBookmark) -> Unit,
+    onEditBookmark: (FolderBookmark) -> Unit,
+    onRemoveBookmark: (FolderBookmark) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Bookmarks",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (currentPath != null) {
+                    FilledTonalButton(
+                        onClick = onToggleCurrent,
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isCurrentBookmarked) "Remove Current" else "Bookmark Here")
+                    }
+                }
+            }
+
+            if (bookmarks.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "No saved folder bookmarks yet. Tap 'Bookmark Here' or use a folder's menu to pin folders you open often.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(bookmarks, key = { it.path }) { bm ->
+                        val active = currentPath != null && currentPath == bm.path
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenBookmark(bm) },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bookmark,
+                                    contentDescription = null,
+                                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = bm.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = bm.path,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { onEditBookmark(bm) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Rename bookmark ${bm.label}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveBookmark(bm) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove bookmark ${bm.label}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ManageBookmarkDialog(
     bookmark: FolderBookmark,
@@ -1760,7 +1921,7 @@ private fun TextEditorDialog(
                         .fillMaxSize()
                         .safeDrawingPadding()
                         .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
@@ -1960,11 +2121,26 @@ private fun TextEditorDialog(
                             lineHeight = lineHeightSp,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        val gutterStyle = codeStyle.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                            textAlign = TextAlign.End,
+                        )
+                        val syntaxLanguage = remember(state.fileName) {
+                            CodeSyntaxHighlighter.detectLanguage(state.fileName)
+                        }
+                        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                        val syntaxPalette = remember(isDarkSurface) {
+                            if (isDarkSurface) DarkSyntaxPalette else LightSyntaxPalette
+                        }
+                        val gutterWidthDp = remember(lineCount, liveFontSizeSp) {
+                            val digits = lineCount.coerceAtLeast(1).toString().length.coerceAtLeast(2)
+                            ((digits * liveFontSizeSp * 0.68f) + 20f).roundToInt().dp
+                        }
                         val highlightBg = MaterialTheme.colorScheme.primaryContainer
                         val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
 
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
@@ -1999,7 +2175,7 @@ private fun TextEditorDialog(
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 val contentWidthDp = maxOf(
                                     maxWidth,
-                                    (minOf(maxLineChars, 400) * liveFontSizeSp * 0.66f).dp + 32.dp,
+                                    gutterWidthDp + (minOf(maxLineChars, 400) * liveFontSizeSp * 0.66f).dp + 28.dp,
                                 )
                                 val listModifier = if (wordWrap) {
                                     Modifier.fillMaxSize()
@@ -2012,9 +2188,9 @@ private fun TextEditorDialog(
                                     LazyColumn(
                                         state = listState,
                                         modifier = listModifier,
-                                        contentPadding = PaddingValues(12.dp),
+                                        contentPadding = PaddingValues(vertical = 8.dp),
                                     ) {
-                                        itemsIndexed(chunks, key = { _, chunk -> chunk.id }) { _, chunk ->
+                                        itemsIndexed(chunks, key = { _, chunk -> chunk.id }) { chunkIdx, chunk ->
                                             val isEditing = !state.readOnly && editingChunkId == chunk.id
                                             if (isEditing) {
                                                 EditableCodeChunk(
@@ -2029,33 +2205,21 @@ private fun TextEditorDialog(
                                                     onDone = { editingChunkId = null },
                                                 )
                                             } else {
-                                                val styledText = remember(chunk.text, findQuery, highlightBg, highlightFg) {
-                                                    if (findQuery.isBlank()) {
-                                                        null
-                                                    } else {
-                                                        buildHighlightedText(chunk.text, findQuery, highlightBg, highlightFg)
-                                                    }
-                                                }
-                                                val chunkModifier = if (state.readOnly) {
-                                                    Modifier.fillMaxWidth()
-                                                } else {
-                                                    Modifier
-                                                        .fillMaxWidth()
-                                                        .clickable { editingChunkId = chunk.id }
-                                                }
-                                                if (state.readOnly) {
-                                                    SelectionContainer {
-                                                        if (styledText != null) {
-                                                            Text(text = styledText, style = codeStyle, modifier = chunkModifier)
-                                                        } else {
-                                                            Text(text = chunk.text, style = codeStyle, modifier = chunkModifier)
-                                                        }
-                                                    }
-                                                } else if (styledText != null) {
-                                                    Text(text = styledText, style = codeStyle, modifier = chunkModifier)
-                                                } else {
-                                                    Text(text = chunk.text, style = codeStyle, modifier = chunkModifier)
-                                                }
+                                                val prevJoined = chunkIdx > 0 && chunks[chunkIdx - 1].joinsNextWithoutNewline
+                                                HighlightedCodeChunk(
+                                                    chunk = chunk,
+                                                    prevJoinedWithoutNewline = prevJoined,
+                                                    language = syntaxLanguage,
+                                                    palette = syntaxPalette,
+                                                    findQuery = findQuery,
+                                                    highlightBg = highlightBg,
+                                                    highlightFg = highlightFg,
+                                                    codeStyle = codeStyle,
+                                                    gutterStyle = gutterStyle,
+                                                    gutterWidthDp = gutterWidthDp,
+                                                    readOnly = state.readOnly,
+                                                    onTapChunk = { editingChunkId = chunk.id },
+                                                )
                                             }
                                         }
                                     }
@@ -2141,7 +2305,7 @@ private fun EditableCodeChunk(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
@@ -2179,27 +2343,141 @@ private fun EditableCodeChunk(
     }
 }
 
-private fun buildHighlightedText(
-    text: String,
+private data class SyntaxColorPalette(
+    val tag: Color,
+    val keyword: Color,
+    val attribute: Color,
+    val string: Color,
+    val number: Color,
+    val comment: Color,
+    val inlineCode: Color,
+    val punctuation: Color,
+)
+
+private val DarkSyntaxPalette = SyntaxColorPalette(
+    tag = Color(0xFF74CBC3),
+    keyword = Color(0xFFCF9FFF),
+    attribute = Color(0xFF82B1FF),
+    string = Color(0xFFA5D6A7),
+    number = Color(0xFFFFCC80),
+    comment = Color(0xFF8B9994),
+    inlineCode = Color(0xFF79B8FF),
+    punctuation = Color(0xFF94A39E),
+)
+
+private val LightSyntaxPalette = SyntaxColorPalette(
+    tag = Color(0xFF0F6B64),
+    keyword = Color(0xFF7C3AED),
+    attribute = Color(0xFF1565C0),
+    string = Color(0xFF2E7D32),
+    number = Color(0xFFB45309),
+    comment = Color(0xFF5F6B66),
+    inlineCode = Color(0xFF1565C0),
+    punctuation = Color(0xFF5A6661),
+)
+
+@Composable
+private fun HighlightedCodeChunk(
+    chunk: TextEditorChunk,
+    prevJoinedWithoutNewline: Boolean,
+    language: SyntaxLanguage,
+    palette: SyntaxColorPalette,
+    findQuery: String,
+    highlightBg: Color,
+    highlightFg: Color,
+    codeStyle: androidx.compose.ui.text.TextStyle,
+    gutterStyle: androidx.compose.ui.text.TextStyle,
+    gutterWidthDp: androidx.compose.ui.unit.Dp,
+    readOnly: Boolean,
+    onTapChunk: () -> Unit,
+) {
+    val lines = remember(chunk.text) { chunk.text.split('\n') }
+    val styledLines = remember(lines, language, palette, findQuery, highlightBg, highlightFg) {
+        lines.map { line ->
+            buildSyntaxHighlightedLine(line, language, palette, findQuery, highlightBg, highlightFg)
+        }
+    }
+    val containerMod = if (readOnly) {
+        Modifier.fillMaxWidth()
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onTapChunk)
+    }
+    Column(modifier = containerMod) {
+        styledLines.forEachIndexed { idx, annotatedLine ->
+            val lineNumLabel = if (idx == 0 && prevJoinedWithoutNewline) "" else (chunk.startLine + idx).toString()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = lineNumLabel,
+                    style = gutterStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .width(gutterWidthDp)
+                        .padding(start = 4.dp, end = 8.dp),
+                )
+                if (readOnly) {
+                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                        Text(text = annotatedLine, style = codeStyle)
+                    }
+                } else {
+                    Text(
+                        text = annotatedLine,
+                        style = codeStyle,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildSyntaxHighlightedLine(
+    line: String,
+    language: SyntaxLanguage,
+    palette: SyntaxColorPalette,
     query: String,
-    highlightBg: androidx.compose.ui.graphics.Color,
-    highlightFg: androidx.compose.ui.graphics.Color,
+    highlightBg: Color,
+    highlightFg: Color,
 ) = buildAnnotatedString {
-    append(text)
-    if (query.isEmpty()) return@buildAnnotatedString
-    var start = 0
-    while (start < text.length) {
-        val hit = text.indexOf(query, startIndex = start, ignoreCase = true)
-        if (hit < 0) break
-        addStyle(
-            style = SpanStyle(
-                background = highlightBg,
-                color = highlightFg,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            start = hit,
-            end = hit + query.length,
-        )
-        start = hit + query.length
+    append(line)
+    if (line.isEmpty()) return@buildAnnotatedString
+    if (language != SyntaxLanguage.PLAIN) {
+        for (tok in CodeSyntaxHighlighter.tokenizeLine(line, language)) {
+            val style = when (tok.type) {
+                SyntaxTokenType.TAG -> SpanStyle(color = palette.tag, fontWeight = FontWeight.Medium)
+                SyntaxTokenType.KEYWORD -> SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium)
+                SyntaxTokenType.ATTRIBUTE -> SpanStyle(color = palette.attribute)
+                SyntaxTokenType.STRING -> SpanStyle(color = palette.string)
+                SyntaxTokenType.NUMBER -> SpanStyle(color = palette.number)
+                SyntaxTokenType.COMMENT -> SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
+                SyntaxTokenType.INLINE_CODE -> SpanStyle(color = palette.inlineCode)
+                SyntaxTokenType.PUNCTUATION -> SpanStyle(color = palette.punctuation)
+            }
+            addStyle(style = style, start = tok.start, end = tok.end)
+        }
+    }
+    if (query.isNotEmpty()) {
+        var start = 0
+        while (start < line.length) {
+            val hit = line.indexOf(query, startIndex = start, ignoreCase = true)
+            if (hit < 0) break
+            addStyle(
+                style = SpanStyle(
+                    background = highlightBg,
+                    color = highlightFg,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                start = hit,
+                end = hit + query.length,
+            )
+            start = hit + query.length
+        }
     }
 }

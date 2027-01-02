@@ -586,11 +586,14 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (priv.hasRoot) refreshCacheStats()
+            if (priv.hasShell && _state.value.activeTab == HoneTab.CACHES && _state.value.cachesSubTab == CachesSubTab.APP_CACHES) {
+                refreshAppCaches()
+            }
             if (priv.hasShell && _state.value.target == DexoptTarget.SINGLE_APP && _state.value.packages.isEmpty()) {
                 loadUserPackages()
             }
             if (_state.value.activeTab == HoneTab.FILES) {
-                openDirectory(_filesState.value.listing.path, clearSelection = false)
+                refreshCurrentDirectory()
             }
         }
         accessJobRef.getAndSet(job)?.cancel()
@@ -1128,6 +1131,29 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     fun closeZipArchive() {
         val zip = _filesState.value.zipContext ?: return
         openDirectory(FileManagerEngine.parentPath(zip.archivePath), clearSelection = true, navDirection = -1)
+    }
+
+    fun refreshActiveWorkspace() {
+        refreshAccess(forceRootProbe = true)
+        if (_state.value.activeTab == HoneTab.OPTIMIZE) {
+            refreshStorageInfo()
+        }
+    }
+
+    fun onAppResumed() {
+        refreshNotificationStatus()
+        refreshInstallPermission()
+        refreshStorageInfo()
+        val fm = _filesState.value
+        if (_state.value.activeTab == HoneTab.FILES &&
+            fm.listing.loaded &&
+            fm.zipContext == null &&
+            fm.editor == null &&
+            !fm.loading &&
+            !fm.busy
+        ) {
+            openDirectory(fm.listing.path, clearSelection = false, navDirection = 0)
+        }
     }
 
     fun refreshCurrentDirectory() {

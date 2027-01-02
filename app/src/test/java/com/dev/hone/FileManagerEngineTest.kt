@@ -1,10 +1,13 @@
 package com.dev.hone
 
+import com.dev.hone.data.files.CodeSyntaxHighlighter
 import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileSortBy
 import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
+import com.dev.hone.data.files.SyntaxLanguage
+import com.dev.hone.data.files.SyntaxTokenType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -468,5 +471,37 @@ class FileManagerEngineTest {
         edited[0] = edited[0].copy(text = edited[0].text + "\n<!-- added -->")
         val recomputed = FileManagerEngine.recomputeChunkLines(edited)
         assertEquals(multiChunks[1].startLine + 1, recomputed[1].startLine)
+    }
+
+    @Test
+    fun syntaxHighlighterTokenizesXmlMarkdownJsonAndShellSafely() {
+        assertEquals(SyntaxLanguage.XML, CodeSyntaxHighlighter.detectLanguage("hw_ctree.xml"))
+        assertEquals(SyntaxLanguage.MARKDOWN, CodeSyntaxHighlighter.detectLanguage("github-repos-ecosystem.md"))
+        assertEquals(SyntaxLanguage.JSON, CodeSyntaxHighlighter.detectLanguage("settings.json"))
+        assertEquals(SyntaxLanguage.SHELL, CodeSyntaxHighlighter.detectLanguage("service.sh"))
+        assertEquals(SyntaxLanguage.CONFIG, CodeSyntaxHighlighter.detectLanguage("build.prop"))
+
+        val xmlTokens = CodeSyntaxHighlighter.tokenizeLine(
+            "  <X_HW_Item id=\"42\" enabled=\"true\" /><!-- note -->",
+            SyntaxLanguage.XML,
+        )
+        assertTrue(xmlTokens.any { it.type == SyntaxTokenType.TAG })
+        assertTrue(xmlTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+        assertTrue(xmlTokens.any { it.type == SyntaxTokenType.STRING })
+        assertTrue(xmlTokens.any { it.type == SyntaxTokenType.COMMENT })
+
+        val mdLine = "- Frequently commits to `kernel builder` and `kuro`"
+        val mdTokens = CodeSyntaxHighlighter.tokenizeLine(mdLine, SyntaxLanguage.MARKDOWN)
+        val inlineCodes = mdTokens.filter { it.type == SyntaxTokenType.INLINE_CODE }
+        assertEquals(2, inlineCodes.size)
+        assertEquals("`kernel builder`", mdLine.substring(inlineCodes[0].start, inlineCodes[0].end))
+
+        val frontmatterTokens = CodeSyntaxHighlighter.tokenizeLine("description: User repos", SyntaxLanguage.MARKDOWN)
+        assertTrue(frontmatterTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+
+        val jsonTokens = CodeSyntaxHighlighter.tokenizeLine("  \"enabled\": true, \"count\": 12", SyntaxLanguage.JSON)
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.KEYWORD })
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.NUMBER })
     }
 }

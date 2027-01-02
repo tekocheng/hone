@@ -51,10 +51,10 @@ Dedicated two-pane workspace for reclaiming cache space without touching user da
 
 Uses single-syscall `BasicFileAttributes` I/O on `/storage/emulated/0` when All Files Access is granted, and automatically switches to Root or Shizuku shell for `/`, `/data`, `/system`, `Android/data`, `Android/obb`, or root-owned entries.
 
-- Navigation: quick shortcuts and persistent custom folder bookmarks (long-press to rename/remove), interactive breadcrumbs, directional slide/fade folder transitions, per-folder scroll restore, live filter, sort by Name/Type/Size/Modified, and hidden dotfile toggle.
+- Navigation: quick shortcuts, a dedicated Bookmarks sheet (add, rename, remove, and jump to saved folders), interactive breadcrumbs, directional slide/fade folder transitions, per-folder scroll restore, live filter, sort by Name/Type/Size/Modified, and hidden dotfile toggle.
 - File operations: multi-select, Copy/Move clipboard (FUSE-safe `cp -dR` for `/sdcard` targets and `cp -a` on Linux filesystems), Rename, Delete with critical system path protection, New Folder/File, and Open/Share via `FileProvider`.
 - Inspection and archives: Properties dialog with owner, group, symlink target, item count, and SELinux context; interactive `chmod` matrix with `SUID`, `SGID`, and `Sticky` bit support; in-place ZIP archive browsing (view text, open/share, or extract selected/all entries) plus ZIP compress and ZIP-Slip-guarded extraction.
-- Built-in virtualized UTF-8 code/text editor: supports files up to 1 MiB directly or via Root/Shizuku, chunked `LazyColumn` rendering for smooth scrolling on large XML/config files, pinch-to-zoom and `-`/`+` font scale (`8sp`–`24sp`), Find in file, inline block editing, and a Word Wrap toggle.
+- Built-in virtualized UTF-8 code/text editor: supports files up to 1 MiB directly or via Root/Shizuku, chunked `LazyColumn` rendering with aligned line numbers and Light/Dark syntax highlighting (XML, Markdown, JSON, Shell, Config, Code), pinch-to-zoom and `-`/`+` font scale (`8sp`–`24sp`), Find in file, inline block editing, and a Word Wrap toggle.
 
 ---
 

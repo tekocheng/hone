@@ -83,9 +83,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshNotificationStatus()
-        viewModel.refreshInstallPermission()
-        viewModel.refreshStorageInfo()
+        viewModel.onAppResumed()
     }
 
     private fun requestStorageAccess() {

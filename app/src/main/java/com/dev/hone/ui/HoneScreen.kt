@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsSuggest
@@ -56,6 +59,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,7 +76,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +101,7 @@ import com.dev.hone.data.dexopt.AppCacheConfirmMode
 import com.dev.hone.data.dexopt.ThemePreference
 import com.dev.hone.data.shell.ShizukuStatus
 import com.dev.hone.data.updater.UpdateChannel
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun HoneRoot(
@@ -147,6 +159,32 @@ private fun HoneAppShell(
         val q = state.packageQuery.trim().lowercase()
         if (q.isEmpty()) state.packages else state.packages.filter { it.lowercase().contains(q) }
     }
+    var appMenuExpanded by remember { mutableStateOf(false) }
+    val tabs = HoneTab.entries
+    val pagerState = rememberPagerState(
+        initialPage = state.activeTab.ordinal,
+        pageCount = { tabs.size },
+    )
+
+    val currentActiveTab by rememberUpdatedState(state.activeTab)
+
+    LaunchedEffect(state.activeTab) {
+        val target = state.activeTab.ordinal
+        if (pagerState.currentPage != target) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                val tab = tabs.getOrNull(page) ?: return@collect
+                if (tab != currentActiveTab) {
+                    viewModel.selectTab(tab)
+                }
+            }
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -201,47 +239,83 @@ private fun HoneAppShell(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { viewModel.setShowUpdateDialog(true) }) {
-                                BadgedBox(
-                                    badge = {
-                                        if (state.availableUpdate != null) {
-                                            Badge()
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.SystemUpdate,
-                                        contentDescription = if (state.availableUpdate != null) "App updates, update available" else "App updates",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
                             IconButton(
-                                onClick = { viewModel.refreshAccess(forceRootProbe = true) },
+                                onClick = { viewModel.refreshActiveWorkspace() },
                                 enabled = !state.checkingAccess && !state.runtime.isRunning,
                             ) {
                                 Icon(
                                     Icons.Rounded.Refresh,
-                                    contentDescription = "Recheck shell access",
+                                    contentDescription = "Refresh access and current view",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(
-                                onClick = { viewModel.openSetupWizard() },
-                                enabled = !state.runtime.isRunning,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.SettingsSuggest,
-                                    contentDescription = "Open setup wizard",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(onClick = { viewModel.cycleTheme(isDark) }) {
-                                Icon(
-                                    imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                    contentDescription = if (isDark) "Switch to light theme" else "Switch to dark theme",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            Box {
+                                IconButton(onClick = { appMenuExpanded = true }) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (state.availableUpdate != null) {
+                                                Badge()
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = if (state.availableUpdate != null) "Menu, update available" else "Menu",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = appMenuExpanded,
+                                    onDismissRequest = { appMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (state.availableUpdate != null) "App Updates (New)" else "App Updates")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = if (state.availableUpdate != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            appMenuExpanded = false
+                                            viewModel.setShowUpdateDialog(true)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isDark) "Switch to Light Theme" else "Switch to Dark Theme") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            appMenuExpanded = false
+                                            viewModel.cycleTheme(isDark)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Setup Wizard") },
+                                        enabled = !state.runtime.isRunning,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.SettingsSuggest,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            appMenuExpanded = false
+                                            viewModel.openSetupWizard()
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -352,13 +426,13 @@ private fun HoneAppShell(
                 }
             }
 
-            AnimatedContent(
-                targetState = state.activeTab,
-                transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(140))) },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                label = "active_tab",
-            ) { tab ->
-                when (tab) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) { page ->
+                when (tabs[page]) {
                     HoneTab.OPTIMIZE -> OptimizeTab(
                         state = state,
                         onRefreshAccess = { viewModel.refreshAccess(forceRootProbe = true) },
