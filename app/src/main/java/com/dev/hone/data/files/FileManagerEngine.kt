@@ -21,6 +21,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 import java.time.Instant
 import java.time.ZoneId
@@ -72,13 +74,12 @@ object FileManagerEngine {
     }
 
     fun normalizePath(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "/"
-        require(!trimmed.contains('\u0000') && !trimmed.contains('\n') && !trimmed.contains('\r')) {
+        if (raw.isEmpty()) return "/"
+        require(!raw.contains('\u0000') && !raw.contains('\n') && !raw.contains('\r')) {
             "Path contains illegal control characters."
         }
         val parts = ArrayDeque<String>()
-        for (segment in trimmed.split('/')) {
+        for (segment in raw.split('/')) {
             when {
                 segment.isEmpty() || segment == "." -> Unit
                 segment == ".." -> if (parts.isNotEmpty()) parts.removeLast()
@@ -126,11 +127,36 @@ object FileManagerEngine {
     fun octalToSymbolic(modeInt: Int, isDir: Boolean): String {
         val sb = StringBuilder(10)
         sb.append(if (isDir) 'd' else '-')
-        val bits = intArrayOf(0x100, 0x080, 0x040, 0x020, 0x010, 0x008, 0x004, 0x002, 0x001)
-        val chars = charArrayOf('r', 'w', 'x', 'r', 'w', 'x', 'r', 'w', 'x')
-        for (i in bits.indices) {
-            sb.append(if ((modeInt and bits[i]) != 0) chars[i] else '-')
-        }
+        sb.append(if ((modeInt and 0x100) != 0) 'r' else '-')
+        sb.append(if ((modeInt and 0x080) != 0) 'w' else '-')
+        val ownerExec = (modeInt and 0x040) != 0
+        val suid = (modeInt and 0x800) != 0
+        sb.append(when {
+            suid && ownerExec -> 's'
+            suid -> 'S'
+            ownerExec -> 'x'
+            else -> '-'
+        })
+        sb.append(if ((modeInt and 0x020) != 0) 'r' else '-')
+        sb.append(if ((modeInt and 0x010) != 0) 'w' else '-')
+        val groupExec = (modeInt and 0x008) != 0
+        val sgid = (modeInt and 0x400) != 0
+        sb.append(when {
+            sgid && groupExec -> 's'
+            sgid -> 'S'
+            groupExec -> 'x'
+            else -> '-'
+        })
+        sb.append(if ((modeInt and 0x004) != 0) 'r' else '-')
+        sb.append(if ((modeInt and 0x002) != 0) 'w' else '-')
+        val otherExec = (modeInt and 0x001) != 0
+        val sticky = (modeInt and 0x200) != 0
+        sb.append(when {
+            sticky && otherExec -> 't'
+            sticky -> 'T'
+            otherExec -> 'x'
+            else -> '-'
+        })
         return sb.toString()
     }
 
@@ -148,9 +174,9 @@ object FileManagerEngine {
 
     fun sortEntries(entries: List<FileEntry>, sortBy: FileSortBy, order: SortOrder): List<FileEntry> {
         val comparator = when (sortBy) {
-            FileSortBy.NAME -> compareBy<FileEntry> { it.name.lowercase(Locale.US) }
-            FileSortBy.SIZE -> compareBy<FileEntry> { it.sizeBytes }.thenBy { it.name.lowercase(Locale.US) }
-            FileSortBy.MODIFIED -> compareBy<FileEntry> { it.lastModifiedMs }.thenBy { it.name.lowercase(Locale.US) }
+            FileSortBy.NAME -> compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+            FileSortBy.SIZE -> compareBy<FileEntry> { it.sizeBytes }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            FileSortBy.MODIFIED -> compareBy<FileEntry> { it.lastModifiedMs }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
         val directed = if (order == SortOrder.ASC) comparator else comparator.reversed()
         return entries.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.then(directed))
@@ -179,6 +205,22 @@ object FileManagerEngine {
             norm == "/sdcard" ||
             norm.startsWith("/sdcard/")
     }
+
+    fun isAndroidRestrictedStoragePath(path: String): Boolean {
+        val norm = normalizePath(path)
+        val canonical = when {
+            norm == "/sdcard" -> INTERNAL_STORAGE_PATH
+            norm.startsWith("/sdcard/") -> INTERNAL_STORAGE_PATH + norm.removePrefix("/sdcard")
+            else -> norm
+        }
+        return canonical == "$INTERNAL_STORAGE_PATH/Android/data" ||
+            canonical.startsWith("$INTERNAL_STORAGE_PATH/Android/data/") ||
+            canonical == "$INTERNAL_STORAGE_PATH/Android/obb" ||
+            canonical.startsWith("$INTERNAL_STORAGE_PATH/Android/obb/")
+    }
+
+    fun isRestrictedInternalSubdir(path: String): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isAndroidRestrictedStoragePath(path)
 
     fun buildManageAllFilesIntent(context: Context): Intent =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -244,6 +286,16 @@ object FileManagerEngine {
             fi
             find "${'$'}dir/." -mindepth 1 -maxdepth 1 -exec stat -c 'FM_ITEM|%F|%s|%Y|%a|%A|%U|%G|%n' {} + 2>/dev/null
             rc=${'$'}?
+            _pfx="${'$'}{dir%/}"
+            for _s in "${'$'}_pfx"/.* "${'$'}_pfx"/*; do
+              [ -L "${'$'}_s" ] || continue
+              _base="${'$'}{_s##*/}"
+              [ "${'$'}_base" = "." ] || [ "${'$'}_base" = ".." ] && continue
+              _d=0
+              [ -d "${'$'}_s" ] && _d=1
+              _t="${'$'}(readlink "${'$'}_s" 2>/dev/null || true)"
+              printf 'FM_LINK|%s|%s\nFM_LINK_TGT|%s\n' "${'$'}_d" "${'$'}_base" "${'$'}_t"
+            done
             echo "FM_DONE|${'$'}rc"
         """.trimIndent()
     }
@@ -261,37 +313,73 @@ object FileManagerEngine {
         }
         val doneRc = doneLine.removePrefix("FM_DONE|").trim().toIntOrNull() ?: 1
         val entries = mutableListOf<FileEntry>()
+        val linkInfo = HashMap<String, Pair<Boolean, String>>()
+        var pendingLinkName: String? = null
+        var pendingLinkIsDir = false
         for (line in lines) {
-            if (!line.startsWith("FM_ITEM|")) continue
-            val parts = line.split('|', limit = 9)
-            if (parts.size < 9) continue
-            val typeStr = parts[1].trim()
-            val size = parts[2].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            val mtimeSec = parts[3].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            val octalRaw = parts[4].trim()
-            val permStr = parts[5].trim()
-            val owner = parts[6].trim()
-            val group = parts[7].trim()
-            val rawFull = parts[8]
-            val name = rawFull.substringAfterLast('/')
-            if (name.isEmpty() || name == "." || name == "..") continue
-            val fullPath = if (normParent == "/") "/$name" else "$normParent/$name"
-            val isDir = typeStr.equals("directory", ignoreCase = true)
-            val isSym = typeStr.equals("symbolic link", ignoreCase = true)
-            entries += FileEntry(
-                name = name,
-                path = fullPath,
-                isDirectory = isDir,
-                isSymlink = isSym,
-                sizeBytes = if (isDir) 0L else size,
-                lastModifiedMs = mtimeSec * 1000L,
-                permissions = permStr,
-                octalMode = octalRaw.padStart(3, '0'),
-                owner = owner,
-                group = group,
-            )
+            when {
+                line.startsWith("FM_ITEM|") -> {
+                    val parts = line.split('|', limit = 9)
+                    if (parts.size < 9) continue
+                    val typeStr = parts[1].trim()
+                    val size = parts[2].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val mtimeSec = parts[3].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    val octalRaw = parts[4].trim()
+                    val permStr = parts[5].trim()
+                    val owner = parts[6].trim()
+                    val group = parts[7].trim()
+                    val rawFull = parts[8]
+                    val name = rawFull.substringAfterLast('/')
+                    if (name.isEmpty() || name == "." || name == "..") continue
+                    val fullPath = if (normParent == "/") "/$name" else "$normParent/$name"
+                    val isDir = typeStr.equals("directory", ignoreCase = true)
+                    val isSym = typeStr.equals("symbolic link", ignoreCase = true)
+                    entries += FileEntry(
+                        name = name,
+                        path = fullPath,
+                        isDirectory = isDir,
+                        isSymlink = isSym,
+                        sizeBytes = if (isDir) 0L else size,
+                        lastModifiedMs = mtimeSec * 1000L,
+                        permissions = permStr,
+                        octalMode = octalRaw.padStart(3, '0'),
+                        owner = owner,
+                        group = group,
+                    )
+                }
+                line.startsWith("FM_LINK|") -> {
+                    val parts = line.split('|', limit = 3)
+                    if (parts.size == 3) {
+                        pendingLinkIsDir = parts[1] == "1"
+                        pendingLinkName = parts[2]
+                    }
+                }
+                line.startsWith("FM_LINK_TGT|") -> {
+                    val name = pendingLinkName
+                    if (name != null) {
+                        linkInfo[name] = pendingLinkIsDir to line.removePrefix("FM_LINK_TGT|")
+                        pendingLinkName = null
+                    }
+                }
+            }
         }
-        if (doneRc != 0 && entries.isEmpty()) {
+        val enriched = if (linkInfo.isEmpty()) {
+            entries
+        } else {
+            entries.map { e ->
+                val info = if (e.isSymlink) linkInfo[e.name] else null
+                if (info != null) {
+                    e.copy(
+                        isDirectory = info.first,
+                        symlinkTarget = info.second,
+                        sizeBytes = if (info.first) 0L else e.sizeBytes,
+                    )
+                } else {
+                    e
+                }
+            }
+        }
+        if (doneRc != 0 && enriched.isEmpty()) {
             return DirectoryListing(
                 path = normParent,
                 backend = FileAccessBackend.SHELL,
@@ -301,7 +389,7 @@ object FileManagerEngine {
         }
         return DirectoryListing(
             path = normParent,
-            entries = entries,
+            entries = enriched,
             backend = FileAccessBackend.SHELL,
             loaded = true,
         )
@@ -310,48 +398,8 @@ object FileManagerEngine {
     private fun shouldPreferDirect(path: String, hasDirectStorage: Boolean, hasShell: Boolean): Boolean {
         val norm = normalizePath(path)
         if (!isUnderInternalStorage(norm)) return false
-        // Android/data and Android/obb on Android 11+ require Root/Shizuku even with All Files Access.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasShell) {
-            val isRestrictedSubdir = norm == "$INTERNAL_STORAGE_PATH/Android/data" ||
-                norm.startsWith("$INTERNAL_STORAGE_PATH/Android/data/") ||
-                norm == "$INTERNAL_STORAGE_PATH/Android/obb" ||
-                norm.startsWith("$INTERNAL_STORAGE_PATH/Android/obb/")
-            if (isRestrictedSubdir) return false
-        }
+        if (hasShell && isRestrictedInternalSubdir(norm)) return false
         return hasDirectStorage
-    }
-
-    private fun readDirectPermissions(
-        file: File,
-        tryPosix: Boolean,
-        onPosixUnsupported: () -> Unit,
-    ): Pair<String, String> {
-        if (tryPosix) {
-            try {
-                val perms = Files.getPosixFilePermissions(file.toPath())
-                var mode = 0
-                if (PosixFilePermission.OWNER_READ in perms) mode = mode or 0x100
-                if (PosixFilePermission.OWNER_WRITE in perms) mode = mode or 0x080
-                if (PosixFilePermission.OWNER_EXECUTE in perms) mode = mode or 0x040
-                if (PosixFilePermission.GROUP_READ in perms) mode = mode or 0x020
-                if (PosixFilePermission.GROUP_WRITE in perms) mode = mode or 0x010
-                if (PosixFilePermission.GROUP_EXECUTE in perms) mode = mode or 0x008
-                if (PosixFilePermission.OTHERS_READ in perms) mode = mode or 0x004
-                if (PosixFilePermission.OTHERS_WRITE in perms) mode = mode or 0x002
-                if (PosixFilePermission.OTHERS_EXECUTE in perms) mode = mode or 0x001
-                return octalToSymbolic(mode, file.isDirectory) to String.format(Locale.US, "%03o", mode)
-            } catch (_: UnsupportedOperationException) {
-                // FUSE /sdcard does not support POSIX permissions; skip remaining files in this listing.
-                onPosixUnsupported()
-            } catch (_: Exception) {
-                // Fall back to basic rwx flags for this file.
-            }
-        }
-        val r = if (file.canRead()) 'r' else '-'
-        val w = if (file.canWrite()) 'w' else '-'
-        val x = if (file.canExecute()) 'x' else '-'
-        val prefix = if (file.isDirectory) 'd' else '-'
-        return "$prefix$r$w${x}------" to ""
     }
 
     suspend fun listDirectory(
@@ -363,28 +411,40 @@ object FileManagerEngine {
         val tryDirect = shouldPreferDirect(norm, hasDirectStorage, hasShell)
         if (tryDirect) {
             val dir = File(norm)
-            val children = if (dir.isDirectory) dir.listFiles() else null
-            if (children != null) {
-                var posixSupported = true
-                val entries = children.map { f ->
-                    val isSym = runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
-                    val target = if (isSym) runCatching { Files.readSymbolicLink(f.toPath()).toString() }.getOrDefault("") else ""
-                    val (permStr, octal) = readDirectPermissions(f, posixSupported) { posixSupported = false }
-                    FileEntry(
-                        name = f.name,
-                        path = normalizePath(f.absolutePath),
-                        isDirectory = f.isDirectory,
-                        isSymlink = isSym,
-                        symlinkTarget = target,
-                        sizeBytes = if (f.isDirectory) 0L else f.length().coerceAtLeast(0L),
-                        lastModifiedMs = f.lastModified().coerceAtLeast(0L),
-                        permissions = permStr,
-                        octalMode = octal,
-                    )
-                }
+            val directEntries = if (dir.isDirectory) {
+                runCatching {
+                    val out = ArrayList<FileEntry>()
+                    Files.newDirectoryStream(dir.toPath()).use { stream ->
+                        for (child in stream) {
+                            val name = child.fileName?.toString().orEmpty()
+                            if (name.isEmpty()) continue
+                            val attrs = runCatching {
+                                Files.readAttributes(child, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                            }.getOrNull() ?: continue
+                            val isSym = attrs.isSymbolicLink
+                            val isDir = if (isSym) runCatching { Files.isDirectory(child) }.getOrDefault(false) else attrs.isDirectory
+                            val target = if (isSym) runCatching { Files.readSymbolicLink(child).toString() }.getOrDefault("") else ""
+                            val fullPath = if (norm == "/") "/$name" else "$norm/$name"
+                            out += FileEntry(
+                                name = name,
+                                path = fullPath,
+                                isDirectory = isDir,
+                                isSymlink = isSym,
+                                symlinkTarget = target,
+                                sizeBytes = if (isDir) 0L else attrs.size().coerceAtLeast(0L),
+                                lastModifiedMs = attrs.lastModifiedTime().toMillis().coerceAtLeast(0L),
+                            )
+                        }
+                    }
+                    out
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (directEntries != null) {
                 return@withContext DirectoryListing(
                     path = norm,
-                    entries = entries,
+                    entries = directEntries,
                     backend = FileAccessBackend.DIRECT,
                     loaded = true,
                 )
@@ -432,6 +492,7 @@ object FileManagerEngine {
         name: String,
         isDirectory: Boolean,
         useShell: Boolean,
+        hasShell: Boolean = useShell,
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!isValidEntryName(name)) {
             return@withContext Result.failure(IllegalArgumentException("Name cannot be empty, '.', '..', or contain '/'."))
@@ -441,7 +502,8 @@ object FileManagerEngine {
             val f = File(target)
             if (f.exists()) return@withContext Result.failure(IllegalStateException("'$name' already exists."))
             val ok = runCatching { if (isDirectory) f.mkdir() else f.createNewFile() }.getOrDefault(false)
-            return@withContext if (ok) Result.success(target) else Result.failure(IllegalStateException("Could not create '$name'."))
+            if (ok) return@withContext Result.success(target)
+            if (!hasShell) return@withContext Result.failure(IllegalStateException("Could not create '$name'."))
         }
         val (rc, lines) = ShellRunner.runShellCaptureChecked(buildCreateScript(target, isDirectory), timeoutSeconds = 10L)
         if (rc == 0) Result.success(target)
@@ -463,6 +525,7 @@ object FileManagerEngine {
         sourcePath: String,
         newName: String,
         useShell: Boolean,
+        hasShell: Boolean = useShell,
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!isValidEntryName(newName)) {
             return@withContext Result.failure(IllegalArgumentException("Name cannot be empty, '.', '..', or contain '/'."))
@@ -477,8 +540,8 @@ object FileManagerEngine {
             val srcFile = File(src)
             val dstFile = File(dst)
             if (dstFile.exists()) return@withContext Result.failure(IllegalStateException("'$newName' already exists."))
-            return@withContext if (srcFile.renameTo(dstFile)) Result.success(dst)
-            else Result.failure(IllegalStateException("Could not rename '${srcFile.name}'."))
+            if (srcFile.renameTo(dstFile)) return@withContext Result.success(dst)
+            if (!hasShell) return@withContext Result.failure(IllegalStateException("Could not rename '${srcFile.name}'."))
         }
         val (rc, lines) = ShellRunner.runShellCaptureChecked(buildRenameScript(src, dst), timeoutSeconds = 10L)
         if (rc == 0) Result.success(dst)
@@ -498,15 +561,19 @@ object FileManagerEngine {
         }.trimEnd()
     }
 
-    suspend fun deleteEntries(paths: List<String>, useShell: Boolean): Result<Int> = withContext(Dispatchers.IO) {
+    suspend fun deleteEntries(
+        paths: List<String>,
+        useShell: Boolean,
+        hasShell: Boolean = useShell,
+    ): Result<Int> = withContext(Dispatchers.IO) {
         val normalized = paths.map { normalizePath(it) }.distinct()
         val blocked = normalized.firstOrNull { isProtectedPath(it) }
         if (blocked != null) {
             return@withContext Result.failure(IllegalArgumentException("Refusing to delete protected path: $blocked"))
         }
         if (normalized.isEmpty()) return@withContext Result.success(0)
-        if (!useShell) {
-            var count = 0
+        val remaining = if (!useShell) {
+            val failed = mutableListOf<String>()
             for (p in normalized) {
                 val f = File(p)
                 val ok = if (runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)) {
@@ -515,13 +582,16 @@ object FileManagerEngine {
                     f.deleteRecursively()
                 }
                 if (!ok && f.exists()) {
-                    return@withContext Result.failure(IllegalStateException("Could not delete ${f.name}."))
+                    if (!hasShell) return@withContext Result.failure(IllegalStateException("Could not delete ${f.name}."))
+                    failed += p
                 }
-                count++
             }
-            return@withContext Result.success(count)
+            if (failed.isEmpty()) return@withContext Result.success(normalized.size)
+            failed
+        } else {
+            normalized
         }
-        val (rc, lines) = ShellRunner.runShellCaptureChecked(buildDeleteScript(normalized), timeoutSeconds = 30L)
+        val (rc, lines) = ShellRunner.runShellCaptureChecked(buildDeleteScript(remaining), timeoutSeconds = 30L)
         if (rc == 0) Result.success(normalized.size)
         else Result.failure(IllegalStateException(lines.firstOrNull { it.isNotBlank() } ?: "Delete failed (exit $rc)."))
     }
@@ -529,7 +599,9 @@ object FileManagerEngine {
     fun buildTransferScript(sourcePaths: List<String>, destDir: String, move: Boolean): String {
         val normDest = normalizePath(destDir)
         val qDest = ShellRunner.shellQuote(normDest)
-        val verb = if (move) "mv --" else "cp -a --"
+        val destIsFuse = isUnderInternalStorage(normDest)
+        // FUSE /sdcard rejects chown/chmod preservation from cp -a; use cp -dR for FUSE targets.
+        val copyCmd = if (destIsFuse) "cp -dR --" else "cp -a --"
         return buildString {
             appendLine("dest=$qDest")
             appendLine("if [ ! -d \"\$dest\" ]; then echo 'Destination is not a directory.'; exit 2; fi")
@@ -542,10 +614,43 @@ object FileManagerEngine {
                 val qSrc = ShellRunner.shellQuote(src)
                 val qDst = ShellRunner.shellQuote(dst)
                 val qExistsMsg = ShellRunner.shellQuote("Already exists: $name")
-                appendLine("if [ -e $qDst ] || [ -L $qDst ]; then echo $qExistsMsg; rc=1; else $verb $qSrc $qDst 2>&1 || rc=1; fi")
+                val actionCmd = when {
+                    !move -> "$copyCmd $qSrc $qDst 2>&1"
+                    destIsFuse && !isUnderInternalStorage(src) -> "($copyCmd $qSrc $qDst 2>&1 && rm -rf -- $qSrc 2>&1)"
+                    else -> "mv -- $qSrc $qDst 2>&1"
+                }
+                appendLine("if [ -e $qDst ] || [ -L $qDst ]; then echo $qExistsMsg; rc=1; else $actionCmd || rc=1; fi")
             }
             appendLine("exit \"\$rc\"")
         }.trimEnd()
+    }
+
+    private fun copyPathDirectNoFollow(src: File, dst: File): Boolean {
+        val srcPath = src.toPath()
+        if (Files.isSymbolicLink(srcPath)) {
+            val target = Files.readSymbolicLink(srcPath)
+            Files.createSymbolicLink(dst.toPath(), target)
+            return true
+        }
+        if (src.isDirectory) {
+            if (!dst.mkdirs() && !dst.isDirectory) return false
+            val children = src.listFiles() ?: return false
+            for (child in children) {
+                if (!copyPathDirectNoFollow(child, File(dst, child.name))) return false
+            }
+            return true
+        }
+        if (src.isFile) {
+            src.copyTo(dst, overwrite = false)
+            return true
+        }
+        return false
+    }
+
+    private fun cleanupPartialTarget(dst: File) {
+        runCatching {
+            if (Files.isSymbolicLink(dst.toPath())) dst.delete() else dst.deleteRecursively()
+        }
     }
 
     suspend fun copyOrMoveEntries(
@@ -553,6 +658,7 @@ object FileManagerEngine {
         destDir: String,
         move: Boolean,
         useShell: Boolean,
+        hasShell: Boolean = useShell,
     ): Result<Int> = withContext(Dispatchers.IO) {
         val normDest = normalizePath(destDir)
         val sources = sourcePaths.map { normalizePath(it) }.distinct()
@@ -567,33 +673,44 @@ object FileManagerEngine {
         }
         val canDirect = !useShell &&
             isUnderInternalStorage(normDest) &&
-            sources.all { isUnderInternalStorage(it) } &&
+            !isRestrictedInternalSubdir(normDest) &&
+            sources.all { isUnderInternalStorage(it) && !isRestrictedInternalSubdir(it) && File(it).canRead() } &&
             File(normDest).canWrite()
         if (canDirect) {
             var count = 0
             for (src in sources) {
                 val srcFile = File(src)
                 val dstFile = File(normDest, srcFile.name)
-                if (dstFile.exists()) {
+                if (dstFile.exists() || runCatching { Files.isSymbolicLink(dstFile.toPath()) }.getOrDefault(false)) {
                     return@withContext Result.failure(IllegalStateException("'${srcFile.name}' already exists here."))
                 }
                 val ok = runCatching {
                     if (move && srcFile.renameTo(dstFile)) {
                         true
-                    } else if (srcFile.isDirectory) {
-                        val copied = srcFile.copyRecursively(dstFile, overwrite = false)
-                        if (copied && move) srcFile.deleteRecursively() else copied
                     } else {
-                        srcFile.copyTo(dstFile, overwrite = false)
-                        if (move) srcFile.delete() else true
+                        val copied = copyPathDirectNoFollow(srcFile, dstFile)
+                        if (!copied) {
+                            cleanupPartialTarget(dstFile)
+                            false
+                        } else if (move) {
+                            if (Files.isSymbolicLink(srcFile.toPath())) srcFile.delete() else srcFile.deleteRecursively()
+                        } else {
+                            true
+                        }
                     }
-                }.getOrDefault(false)
+                }.getOrElse {
+                    cleanupPartialTarget(dstFile)
+                    false
+                }
                 if (!ok) {
                     return@withContext Result.failure(IllegalStateException("Failed to ${if (move) "move" else "copy"} '${srcFile.name}'."))
                 }
                 count++
             }
             return@withContext Result.success(count)
+        }
+        if (!hasShell) {
+            return@withContext Result.failure(IllegalStateException("Root or Shizuku is required to transfer these items."))
         }
         val (rc, lines) = ShellRunner.runShellCaptureChecked(
             buildTransferScript(sources, normDest, move),
@@ -692,52 +809,72 @@ object FileManagerEngine {
         FileProperties(entry = entry, itemCount = count, backend = FileAccessBackend.DIRECT)
     }
 
-    suspend fun readTextFile(path: String, useShell: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    fun buildReadTextScript(path: String): String {
+        val q = ShellRunner.shellQuote(normalizePath(path))
+        return """
+            p=$q
+            if [ ! -f "${'$'}p" ]; then echo "TXT_ERR|Not a regular file."; exit 2; fi
+            if [ ! -r "${'$'}p" ]; then echo "TXT_ERR|Permission denied."; exit 2; fi
+            sz="${'$'}(stat -c '%s' "${'$'}p" 2>/dev/null || wc -c < "${'$'}p" | tr -d '[:space:]')"
+            case "${'$'}sz" in ''|*[!0-9]*) echo "TXT_ERR|Could not inspect file size."; exit 2 ;; esac
+            if [ "${'$'}sz" -gt $MAX_TEXT_EDITOR_BYTES ]; then echo "TXT_ERR|File exceeds ${MAX_TEXT_EDITOR_BYTES / 1024} KiB editor limit."; exit 2; fi
+            echo "TXT_BEGIN"
+            if ! base64 "${'$'}p" 2>/dev/null; then
+              echo "TXT_ERR|Could not read file content."
+              exit 1
+            fi
+            echo "TXT_END"
+        """.trimIndent()
+    }
+
+    fun parseReadTextLines(rc: Int, lines: List<String>): Result<String> {
+        val err = lines.firstOrNull { it.startsWith("TXT_ERR|") }?.removePrefix("TXT_ERR|")
+        if (err != null) return Result.failure(IllegalStateException(err))
+        val startIdx = lines.indexOf("TXT_BEGIN")
+        val endIdx = lines.lastIndexOf("TXT_END")
+        if (rc != 0 || startIdx < 0 || endIdx <= startIdx) {
+            return Result.failure(IllegalStateException("Could not read file via shell (exit $rc)."))
+        }
+        val b64 = lines.subList(startIdx + 1, endIdx).joinToString("")
+        val bytes = runCatching { Base64.getMimeDecoder().decode(b64) }.getOrElse {
+            return Result.failure(IllegalStateException("Failed to decode file content."))
+        }
+        if (bytes.any { it == 0.toByte() }) {
+            return Result.failure(IllegalArgumentException("Binary file cannot be opened in the text editor."))
+        }
+        return Result.success(bytes.toString(Charsets.UTF_8))
+    }
+
+    suspend fun readTextFile(
+        path: String,
+        useShell: Boolean,
+        hasShell: Boolean = useShell,
+    ): Result<String> = withContext(Dispatchers.IO) {
         val norm = normalizePath(path)
         val file = File(norm)
-        if (!useShell && file.isFile && file.canRead()) {
+        if (!useShell && !isRestrictedInternalSubdir(norm) && file.isFile && file.canRead()) {
             val len = file.length()
             if (len > MAX_TEXT_EDITOR_BYTES) {
                 return@withContext Result.failure(IllegalArgumentException("File exceeds ${MAX_TEXT_EDITOR_BYTES / 1024} KiB editor limit."))
             }
             val bytes = runCatching { file.readBytes() }.getOrElse {
-                return@withContext Result.failure(IllegalStateException("Could not read file: ${it.message}"))
+                if (!hasShell) {
+                    return@withContext Result.failure(IllegalStateException("Could not read file: ${it.message}"))
+                }
+                null
             }
-            if (bytes.any { it == 0.toByte() }) {
-                return@withContext Result.failure(IllegalArgumentException("Binary file cannot be opened in the text editor."))
+            if (bytes != null) {
+                if (bytes.any { it == 0.toByte() }) {
+                    return@withContext Result.failure(IllegalArgumentException("Binary file cannot be opened in the text editor."))
+                }
+                return@withContext Result.success(bytes.toString(Charsets.UTF_8))
             }
-            return@withContext Result.success(bytes.toString(Charsets.UTF_8))
         }
-        if (!useShell) {
+        if (!hasShell) {
             return@withContext Result.failure(IllegalStateException("File is not readable directly."))
         }
-        val q = ShellRunner.shellQuote(norm)
-        val script = """
-            p=$q
-            if [ ! -f "${'$'}p" ]; then echo "TXT_ERR|Not a regular file."; exit 2; fi
-            sz="${'$'}(stat -c '%s' "${'$'}p" 2>/dev/null || wc -c < "${'$'}p" | tr -d '[:space:]')"
-            case "${'$'}sz" in ''|*[!0-9]*) echo "TXT_ERR|Could not inspect file size."; exit 2 ;; esac
-            if [ "${'$'}sz" -gt $MAX_TEXT_EDITOR_BYTES ]; then echo "TXT_ERR|File exceeds ${MAX_TEXT_EDITOR_BYTES / 1024} KiB editor limit."; exit 2; fi
-            echo "TXT_BEGIN"
-            base64 "${'$'}p" 2>/dev/null
-            echo "TXT_END"
-        """.trimIndent()
-        val (rc, lines) = runShellStreamingCapture(script, timeoutSeconds = 20L)
-        val err = lines.firstOrNull { it.startsWith("TXT_ERR|") }?.removePrefix("TXT_ERR|")
-        if (err != null) return@withContext Result.failure(IllegalStateException(err))
-        val startIdx = lines.indexOf("TXT_BEGIN")
-        val endIdx = lines.lastIndexOf("TXT_END")
-        if (rc != 0 || startIdx < 0 || endIdx <= startIdx) {
-            return@withContext Result.failure(IllegalStateException("Could not read file via shell (exit $rc)."))
-        }
-        val b64 = lines.subList(startIdx + 1, endIdx).joinToString("")
-        val bytes = runCatching { Base64.getMimeDecoder().decode(b64) }.getOrElse {
-            return@withContext Result.failure(IllegalStateException("Failed to decode file content."))
-        }
-        if (bytes.any { it == 0.toByte() }) {
-            return@withContext Result.failure(IllegalArgumentException("Binary file cannot be opened in the text editor."))
-        }
-        Result.success(bytes.toString(Charsets.UTF_8))
+        val (rc, lines) = runShellStreamingCapture(buildReadTextScript(norm), timeoutSeconds = 20L)
+        parseReadTextLines(rc, lines)
     }
 
     suspend fun writeTextFile(
@@ -745,6 +882,7 @@ object FileManagerEngine {
         path: String,
         content: String,
         useShell: Boolean,
+        hasShell: Boolean = useShell,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val norm = normalizePath(path)
         val bytes = content.toByteArray(Charsets.UTF_8)
@@ -752,15 +890,17 @@ object FileManagerEngine {
             return@withContext Result.failure(IllegalArgumentException("Content exceeds ${MAX_TEXT_EDITOR_BYTES / 1024} KiB editor limit."))
         }
         val directFile = File(norm)
-        if (!useShell && (!directFile.exists() || directFile.canWrite())) {
-            return@withContext runCatching {
-                directFile.writeBytes(bytes)
-            }.fold(
-                onSuccess = { Result.success(Unit) },
-                onFailure = { Result.failure(IllegalStateException("Could not save file: ${it.message}")) },
-            )
+        val canDirectWrite = !useShell &&
+            !isRestrictedInternalSubdir(norm) &&
+            if (directFile.exists()) directFile.canWrite() else directFile.parentFile?.canWrite() == true
+        if (canDirectWrite) {
+            val res = runCatching { directFile.writeBytes(bytes) }
+            if (res.isSuccess) return@withContext Result.success(Unit)
+            if (!hasShell) {
+                return@withContext Result.failure(IllegalStateException("Could not save file: ${res.exceptionOrNull()?.message}"))
+            }
         }
-        if (!useShell) {
+        if (!hasShell) {
             return@withContext Result.failure(IllegalStateException("File is not writable directly."))
         }
         val stageDir = File(stageBaseDir(context), "editor").apply { mkdirs() }
@@ -871,10 +1011,14 @@ object FileManagerEngine {
             return@withContext Result.failure(IllegalArgumentException("Invalid archive name."))
         }
         val destZipPath = childPath(destDir, cleanName)
+        val normDestDir = normalizePath(destDir)
         val normSources = sourcePaths.map { normalizePath(it) }.distinct()
-        val directReadable = normSources.all { File(it).canRead() }
-        val directWritable = File(normalizePath(destDir)).canWrite()
-        if (!useShell || (directReadable && directWritable)) {
+        val canDirect = !useShell || (
+            !isRestrictedInternalSubdir(normDestDir) &&
+                normSources.all { !isRestrictedInternalSubdir(it) && File(it).let { f -> f.isFile && f.canRead() } } &&
+                File(normDestDir).canWrite()
+            )
+        if (canDirect) {
             return@withContext compressFilesDirect(normSources.map { File(it) }, File(destZipPath)).map { destZipPath }
         }
         val stageRoot = File(stageBaseDir(context), "zip_stage_${System.nanoTime()}").apply { mkdirs() }
@@ -912,7 +1056,13 @@ object FileManagerEngine {
         val normDest = normalizePath(destDir)
         val zipFile = File(normZip)
         val destFolder = File(normDest)
-        if (!useShell || (zipFile.canRead() && (destFolder.canWrite() || destFolder.parentFile?.canWrite() == true))) {
+        val canDirect = !useShell || (
+            !isRestrictedInternalSubdir(normZip) &&
+                !isRestrictedInternalSubdir(normDest) &&
+                zipFile.canRead() &&
+                (destFolder.canWrite() || destFolder.parentFile?.canWrite() == true)
+            )
+        if (canDirect) {
             return@withContext extractZipDirect(zipFile, destFolder)
         }
         val stageRoot = File(stageBaseDir(context), "unzip_stage_${System.nanoTime()}").apply { mkdirs() }
@@ -948,21 +1098,33 @@ object FileManagerEngine {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
     }
 
-    private suspend fun prepareShareableFile(context: Context, path: String, useShell: Boolean): Result<File> =
+    private suspend fun prepareShareableFile(
+        context: Context,
+        path: String,
+        useShell: Boolean,
+        hasShell: Boolean = useShell,
+    ): Result<File> =
         withContext(Dispatchers.IO) {
             val norm = normalizePath(path)
             val direct = File(norm)
-            if (isUnderInternalStorage(norm) && direct.isFile && direct.canRead()) {
+            if (isUnderInternalStorage(norm) && !isRestrictedInternalSubdir(norm) && direct.isFile && direct.canRead()) {
                 val canonical = runCatching { direct.canonicalFile }.getOrDefault(direct)
                 return@withContext Result.success(canonical)
             }
-            if (!useShell) {
+            if (!hasShell) {
                 return@withContext Result.failure(IllegalStateException("Cannot share file outside internal storage without Root/Shizuku."))
             }
             val shareDir = File(stageBaseDir(context), "shared").apply { mkdirs() }
-            // Keep cache tidy by purging previous staged share copies.
-            shareDir.listFiles()?.forEach { it.delete() }
-            val staged = File(shareDir, direct.name.ifBlank { "file" })
+            // Keep recent staged shares valid for receiving apps; prune entries older than 1h or beyond latest 5.
+            val now = System.currentTimeMillis()
+            val existing = shareDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            existing.forEachIndexed { idx, item ->
+                if (idx >= 4 || (now - item.lastModified()) > 3_600_000L) {
+                    runCatching { item.deleteRecursively() }
+                }
+            }
+            val slotDir = File(shareDir, "s_${System.nanoTime()}").apply { mkdirs() }
+            val staged = File(slotDir, direct.name.ifBlank { "file" })
             val qSrc = ShellRunner.shellQuote(norm)
             val qDst = ShellRunner.shellQuote(staged.absolutePath)
             val script = """
@@ -974,7 +1136,10 @@ object FileManagerEngine {
             """.trimIndent()
             val (rc, lines) = ShellRunner.runShellCaptureChecked(script, timeoutSeconds = 30L)
             if (rc == 0 && staged.isFile) Result.success(staged)
-            else Result.failure(IllegalStateException(lines.firstOrNull { it.isNotBlank() } ?: "Could not stage file for sharing."))
+            else {
+                slotDir.deleteRecursively()
+                Result.failure(IllegalStateException(lines.firstOrNull { it.isNotBlank() } ?: "Could not stage file for sharing."))
+            }
         }
 
     suspend fun launchOpenOrShare(
@@ -982,8 +1147,9 @@ object FileManagerEngine {
         path: String,
         share: Boolean,
         useShell: Boolean,
+        hasShell: Boolean = useShell,
     ): Result<Unit> {
-        val file = prepareShareableFile(context, path, useShell).getOrElse { return Result.failure(it) }
+        val file = prepareShareableFile(context, path, useShell, hasShell).getOrElse { return Result.failure(it) }
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val mime = resolveMimeType(file.name)

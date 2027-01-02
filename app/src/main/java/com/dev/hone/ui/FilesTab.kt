@@ -1,7 +1,15 @@
 package com.dev.hone.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -21,11 +29,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
@@ -81,15 +94,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -97,6 +114,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dev.hone.data.dexopt.DexoptEngine
 import com.dev.hone.data.files.FileClipboardMode
 import com.dev.hone.data.files.FileEntry
@@ -104,6 +122,10 @@ import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileProperties
 import com.dev.hone.data.files.FileSortBy
 import com.dev.hone.data.files.SortOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -112,17 +134,16 @@ fun FilesTab(
     viewModel: HoneViewModel,
     onRequestStorageAccess: () -> Unit,
 ) {
-    val fm = state.files
+    val fm by viewModel.filesState.collectAsStateWithLifecycle()
     val listing = fm.listing
     val currentPath = listing.path
 
-    val visibleEntries = remember(listing.entries, fm.showHidden, fm.query, fm.sortBy, fm.sortOrder) {
-        val q = fm.query.trim().lowercase()
-        val filtered = listing.entries.filter { entry ->
+    val visibleEntries = remember(listing.entries, fm.showHidden, fm.query) {
+        val q = fm.query.trim()
+        listing.entries.filter { entry ->
             (fm.showHidden || !entry.isHidden) &&
-                (q.isEmpty() || entry.name.lowercase().contains(q))
+                (q.isEmpty() || entry.name.contains(q, ignoreCase = true))
         }
-        FileManagerEngine.sortEntries(filtered, fm.sortBy, fm.sortOrder)
     }
 
     val selectedEntries = remember(visibleEntries, fm.selectedPaths) {
@@ -182,44 +203,47 @@ fun FilesTab(
         }
 
         // Compact storage meter when on Internal Storage root
-        if (currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null) {
-            val info = state.storageInfo
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+        AnimatedVisibility(
+            visible = currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null,
+        ) {
+            state.storageInfo?.let { info ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = "${DexoptEngine.formatBytes(info.freeBytes)} free · ${DexoptEngine.formatBytes(info.totalBytes)} total",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = listing.backend.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.primary,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${DexoptEngine.formatBytes(info.freeBytes)} free · ${DexoptEngine.formatBytes(info.totalBytes)} total",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = listing.backend.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { info.usedFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(CircleShape),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         )
                     }
-                    LinearProgressIndicator(
-                        progress = { info.usedFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    )
                 }
             }
         }
@@ -506,76 +530,143 @@ fun FilesTab(
             }
         }
 
-        if (fm.busy || fm.loading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        // Reserve fixed 3dp slot and delay loading indicator so fast local folders never blink or shift layout.
+        var showProgressBar by remember { mutableStateOf(false) }
+        LaunchedEffect(fm.busy, fm.loading) {
+            if (fm.busy) {
+                showProgressBar = true
+            } else if (fm.loading) {
+                delay(120L)
+                showProgressBar = true
+            } else {
+                showProgressBar = false
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp),
+        ) {
+            if (showProgressBar) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape),
+                )
+            }
         }
 
-        // Main directory contents with honest Loading / Error / Empty states (R-27)
-        when {
-            fm.loading && !listing.loaded -> {
-                Text(
-                    text = "Reading $currentPath...",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        // Main directory contents with directional slide/fade transition and per-folder scroll restore
+        AnimatedContent(
+            targetState = listing,
+            contentKey = { Triple(it.path, it.loaded, it.error.isNotBlank()) },
+            transitionSpec = {
+                val dir = fm.navigationDirection
+                val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
+                val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(120, easing = FastOutSlowInEasing)
+                if (dir > 0) {
+                    (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { it / 10 })
+                        .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { -it / 12 })
+                } else if (dir < 0) {
+                    (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { -it / 10 })
+                        .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { it / 12 })
+                } else {
+                    fadeIn(tween(130)).togetherWith(fadeOut(tween(90)))
+                }
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "fm_directory_listing",
+        ) { pageListing ->
+            val pageEntries = remember(pageListing.entries, fm.showHidden, fm.query) {
+                val q = fm.query.trim()
+                pageListing.entries.filter { entry ->
+                    (fm.showHidden || !entry.isHidden) &&
+                        (q.isEmpty() || entry.name.contains(q, ignoreCase = true))
+                }
             }
-            listing.error.isNotBlank() -> {
-                val needsStorage = FileManagerEngine.isUnderInternalStorage(currentPath) && !state.hasStoragePermission && !state.privilege.hasShell
-                EmptyStateSurface(
-                    title = "Cannot open folder",
-                    body = listing.error,
-                    actionLabel = if (needsStorage) "Grant Storage Access" else "Retry",
-                    onAction = if (needsStorage) onRequestStorageAccess else ({ viewModel.refreshCurrentDirectory() }),
-                )
-            }
-            visibleEntries.isEmpty() -> {
-                EmptyStateSurface(
-                    title = if (fm.query.isNotBlank()) "No matching items" else "Empty folder",
-                    body = if (fm.query.isNotBlank()) {
-                        "No item in this directory matches '${fm.query}'."
-                    } else if (!fm.showHidden && listing.entries.any { it.isHidden }) {
-                        "This folder only contains hidden dotfiles."
-                    } else {
-                        "Create a new folder or file, or paste copied items here."
-                    },
-                    actionLabel = when {
-                        fm.query.isNotBlank() -> "Clear Search"
-                        !fm.showHidden && listing.entries.any { it.isHidden } -> "Show Hidden Files"
-                        else -> "New Folder"
-                    },
-                    onAction = when {
-                        fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
-                        !fm.showHidden && listing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
-                        else -> ({ viewModel.openCreateDialog(isDirectory = true) })
-                    },
-                )
-            }
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 14.dp),
-                ) {
-                    items(visibleEntries, key = { it.path }) { entry ->
-                        val isSelected = entry.path in fm.selectedPaths
-                        FileRow(
-                            entry = entry,
-                            selected = isSelected,
-                            selectionMode = fm.selectedPaths.isNotEmpty(),
-                            onClick = { viewModel.onFileEntryClick(entry) },
-                            onLongClick = { viewModel.toggleFileSelection(entry.path) },
-                            onOpenExternal = { viewModel.openOrShareFile(entry, share = false) },
-                            onEditText = { viewModel.openTextEditor(entry) },
-                            onShare = { viewModel.openOrShareFile(entry, share = true) },
-                            onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
-                            onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
-                            onRename = { viewModel.openRenameDialog(entry) },
-                            onCompress = { viewModel.openCompressDialog(listOf(entry)) },
-                            onExtract = { viewModel.openExtractDialog(entry) },
-                            onChmod = { viewModel.openChmodDialog(entry) },
-                            onProperties = { viewModel.openPropertiesDialog(entry) },
-                            onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
-                        )
+            when {
+                fm.loading && !pageListing.loaded -> {
+                    Text(
+                        text = "Reading ${pageListing.path}...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                pageListing.error.isNotBlank() -> {
+                    val needsStorage = FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
+                    EmptyStateSurface(
+                        title = "Cannot open folder",
+                        body = pageListing.error,
+                        actionLabel = if (needsStorage) "Grant Storage Access" else "Retry",
+                        onAction = if (needsStorage) onRequestStorageAccess else ({ viewModel.refreshCurrentDirectory() }),
+                    )
+                }
+                pageEntries.isEmpty() -> {
+                    EmptyStateSurface(
+                        title = if (fm.query.isNotBlank()) "No matching items" else "Empty folder",
+                        body = if (fm.query.isNotBlank()) {
+                            "No item in this directory matches '${fm.query}'."
+                        } else if (!fm.showHidden && pageListing.entries.any { it.isHidden }) {
+                            "This folder only contains hidden dotfiles."
+                        } else {
+                            "Create a new folder or file, or paste copied items here."
+                        },
+                        actionLabel = when {
+                            fm.query.isNotBlank() -> "Clear Search"
+                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> "Show Hidden Files"
+                            else -> "New Folder"
+                        },
+                        onAction = when {
+                            fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
+                            !fm.showHidden && pageListing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
+                            else -> ({ viewModel.openCreateDialog(isDirectory = true) })
+                        },
+                    )
+                }
+                else -> {
+                    val listState = remember(pageListing.path) {
+                        val (savedIndex, savedOffset) = viewModel.savedFolderScroll(pageListing.path)
+                        LazyListState(savedIndex, savedOffset)
+                    }
+                    DisposableEffect(pageListing.path) {
+                        onDispose {
+                            viewModel.saveFolderScroll(
+                                pageListing.path,
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 14.dp),
+                    ) {
+                        items(pageEntries, key = { it.path }) { entry ->
+                            val isSelected = entry.path in fm.selectedPaths
+                            FileRow(
+                                entry = entry,
+                                selected = isSelected,
+                                selectionMode = fm.selectedPaths.isNotEmpty(),
+                                onClick = { viewModel.onFileEntryClick(entry) },
+                                onLongClick = { viewModel.toggleFileSelection(entry.path) },
+                                onOpenExternal = { viewModel.openOrShareFile(entry, share = false) },
+                                onEditText = { viewModel.openTextEditor(entry) },
+                                onShare = { viewModel.openOrShareFile(entry, share = true) },
+                                onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
+                                onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
+                                onRename = { viewModel.openRenameDialog(entry) },
+                                onCompress = { viewModel.openCompressDialog(listOf(entry)) },
+                                onExtract = { viewModel.openExtractDialog(entry) },
+                                onChmod = { viewModel.openChmodDialog(entry) },
+                                onProperties = { viewModel.openPropertiesDialog(entry) },
+                                onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
+                            )
+                        }
                     }
                 }
             }
@@ -652,8 +743,7 @@ fun FilesTab(
     fm.editor?.let { editorState ->
         TextEditorDialog(
             state = editorState,
-            onContentChange = { viewModel.updateEditorContent(it) },
-            onSave = { viewModel.saveTextEditor() },
+            onSave = { content -> viewModel.saveTextEditor(content) },
             onClose = { viewModel.closeTextEditor() },
         )
     }
@@ -1046,7 +1136,7 @@ private fun ChmodDialog(
     val initialMode = remember(entry.path, entry.octalMode) {
         FileManagerEngine.parseOctalMode(entry.octalMode) ?: if (entry.isDirectory) 0x1ED else 0x1A4 // 0755 or 0644
     }
-    var modeBits by remember(entry.path) { mutableIntStateOf(initialMode and 0x1FF) }
+    var modeBits by remember(entry.path) { mutableIntStateOf(initialMode and 0xFFF) }
     val octal = FileManagerEngine.formatOctalMode(modeBits)
     val symbolic = FileManagerEngine.octalToSymbolic(modeBits, entry.isDirectory)
 
@@ -1073,6 +1163,26 @@ private fun ChmodDialog(
                 ChmodRow("Owner", modeBits, 0x100, 0x080, 0x040, ::toggleBit)
                 ChmodRow("Group", modeBits, 0x020, 0x010, 0x008, ::toggleBit)
                 ChmodRow("Other", modeBits, 0x004, 0x002, 0x001, ::toggleBit)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = (modeBits and 0x800) != 0,
+                        onClick = { toggleBit(0x800) },
+                        label = { Text("SUID", maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = (modeBits and 0x400) != 0,
+                        onClick = { toggleBit(0x400) },
+                        label = { Text("SGID", maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = (modeBits and 0x200) != 0,
+                        onClick = { toggleBit(0x200) },
+                        label = { Text("Sticky", maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { modeBits = 0x1A4 }, modifier = Modifier.weight(1f)) {
                         Text("0644")
@@ -1217,96 +1327,180 @@ private fun ExtractZipDialog(
 @Composable
 private fun TextEditorDialog(
     state: TextEditorState,
-    onContentChange: (String) -> Unit,
-    onSave: () -> Unit,
+    onSave: (String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val contentReady = !state.loading && !state.loadFailed
     var confirmDiscard by remember { mutableStateOf(false) }
-    val requestClose = {
-        if (state.isDirty) confirmDiscard = true else onClose()
-    }
 
-    Dialog(
-        onDismissRequest = requestClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
+    key(state.path, state.loadVersion, contentReady) {
+        val textFieldState = rememberTextFieldState(initialText = if (contentReady) state.initialContent else "")
+        var wordWrap by remember(state.path, state.loadVersion, contentReady) {
+            mutableStateOf(!contentReady || state.initialContent.length <= 16_384)
+        }
+        var isDirty by remember(state.path, state.loadVersion, state.initialContent) { mutableStateOf(false) }
+        var lineCount by remember(state.path, state.loadVersion, contentReady) {
+            mutableIntStateOf(if (contentReady) 1 else 0)
+        }
+        var charCount by remember(state.path, state.loadVersion, contentReady) {
+            mutableIntStateOf(if (contentReady) state.initialContent.length else 0)
+        }
+
+        if (contentReady) {
+            LaunchedEffect(textFieldState, state.initialContent) {
+                var initialPass = true
+                snapshotFlow { textFieldState.text }
+                    .collectLatest { chars ->
+                        val len = chars.length
+                        charCount = len
+                        val lenDiff = len != state.initialContent.length
+                        if (lenDiff) isDirty = true
+                        if (initialPass) {
+                            initialPass = false
+                        } else {
+                            delay(180L)
+                        }
+                        val text = chars.toString()
+                        val (lines, dirty) = withContext(Dispatchers.Default) {
+                            var nl = 1
+                            for (i in 0 until text.length) {
+                                if (text[i] == '\n') nl++
+                            }
+                            nl to (lenDiff || text != state.initialContent)
+                        }
+                        lineCount = lines
+                        isDirty = dirty
+                    }
+            }
+        }
+
+        val requestClose = {
+            val dirtyNow = contentReady && (isDirty || textFieldState.text.toString() != state.initialContent)
+            if (dirtyNow) confirmDiscard = true else onClose()
+        }
+
+        Dialog(
+            onDismissRequest = requestClose,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isDirty) "${state.fileName} *" else state.fileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = state.path,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(
+                                onClick = { onSave(textFieldState.text.toString()) },
+                                enabled = contentReady && !state.saving && isDirty,
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.saving) "Saving..." else "Save")
+                            }
+                            IconButton(onClick = requestClose) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close editor")
+                            }
+                        }
+                    }
+
+                    if (state.loading || state.saving) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    if (state.error.isNotBlank()) {
                         Text(
-                            text = if (state.isDirty) "${state.fileName} *" else state.fileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = state.path,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = state.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Button(
-                            onClick = onSave,
-                            enabled = !state.loading && !state.loadFailed && !state.saving && state.isDirty,
-                            modifier = Modifier.heightIn(min = 44.dp),
+
+                    if (contentReady) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (state.saving) "Saving..." else "Save")
+                            Text(
+                                text = "$lineCount line(s) · $charCount chars · UTF-8",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilterChip(
+                                selected = wordWrap,
+                                onClick = { wordWrap = !wordWrap },
+                                label = { Text("Wrap", maxLines = 1) },
+                                modifier = Modifier.heightIn(min = 32.dp),
+                            )
                         }
-                        IconButton(onClick = requestClose) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close editor")
+                        val vScroll = rememberScrollState()
+                        val hScroll = rememberScrollState()
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            val fieldMod = if (wordWrap) {
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp)
+                            } else {
+                                Modifier
+                                    .fillMaxSize()
+                                    .horizontalScroll(hScroll)
+                                    .widthIn(min = 320.dp)
+                                    .padding(12.dp)
+                            }
+                            BasicTextField(
+                                state = textFieldState,
+                                enabled = !state.saving,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                lineLimits = TextFieldLineLimits.MultiLine(),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                scrollState = vScroll,
+                                modifier = fieldMod,
+                            )
                         }
+                    } else if (!state.loading) {
+                        Spacer(Modifier.weight(1f))
                     }
-                }
-
-                if (state.loading || state.saving) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                if (state.error.isNotBlank()) {
-                    Text(
-                        text = state.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-
-                if (!state.loading && !state.loadFailed) {
-                    val lineCount = remember(state.content) { state.content.count { it == '\n' } + 1 }
-                    Text(
-                        text = "$lineCount line(s) · ${state.content.length} chars · UTF-8",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = state.content,
-                        onValueChange = onContentChange,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                } else if (!state.loading) {
-                    Spacer(Modifier.weight(1f))
                 }
             }
         }

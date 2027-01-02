@@ -268,4 +268,74 @@ class FileManagerEngineTest {
         assertFalse(FileManagerEngine.isLikelyTextFile(FileEntry("photo.jpg", "/sdcard/photo.jpg", isDirectory = false)))
         assertFalse(FileManagerEngine.isLikelyTextFile(FileEntry("folder", "/sdcard/folder", isDirectory = true)))
     }
+
+    @Test
+    fun pathsPreserveLeadingAndTrailingSpacesEndToEnd() {
+        assertEquals("/storage/emulated/0/001/BACKUP/Keystore ", FileManagerEngine.normalizePath("/storage/emulated/0/001/BACKUP/Keystore "))
+        assertEquals("/storage/emulated/0/001/BACKUP/Keystore /hone", FileManagerEngine.childPath("/storage/emulated/0/001/BACKUP/Keystore ", "hone"))
+        assertEquals("/storage/emulated/0/001/BACKUP", FileManagerEngine.parentPath("/storage/emulated/0/001/BACKUP/Keystore "))
+
+        val tmpRoot = Files.createTempDirectory("hone-fm-spaces").toFile()
+        try {
+            val spacedDir = File(tmpRoot, "Keystore ").apply { mkdirs() }
+            File(spacedDir, "inside.txt").writeText("ok")
+            val symDir = File(tmpRoot, "dir_link")
+            Files.createSymbolicLink(symDir.toPath(), spacedDir.toPath())
+
+            val proc = ProcessBuilder("sh", "-c", FileManagerEngine.buildListDirectoryScript(tmpRoot.absolutePath))
+                .redirectErrorStream(true)
+                .start()
+            val lines = proc.inputStream.bufferedReader().readLines()
+            assertEquals(0, proc.waitFor())
+            val parsed = FileManagerEngine.parseListDirectoryLines(tmpRoot.absolutePath, lines)
+            assertTrue(parsed.loaded)
+            val ks = parsed.entries.firstOrNull { it.name == "Keystore " }
+            assertTrue("Expected 'Keystore ' entry, got ${parsed.entries}", ks != null && ks.isDirectory && ks.path.endsWith("/Keystore "))
+            val link = parsed.entries.firstOrNull { it.name == "dir_link" }
+            assertTrue("Expected symlink-to-dir to resolve isDirectory=true and target, got $link", link != null && link.isSymlink && link.isDirectory && link.symlinkTarget.endsWith("/Keystore "))
+
+            val innerProc = ProcessBuilder("sh", "-c", FileManagerEngine.buildListDirectoryScript(ks!!.path))
+                .redirectErrorStream(true)
+                .start()
+            val innerLines = innerProc.inputStream.bufferedReader().readLines()
+            assertEquals(0, innerProc.waitFor())
+            val innerParsed = FileManagerEngine.parseListDirectoryLines(ks.path, innerLines)
+            assertTrue("Expected spaced folder to open, got $innerLines", innerParsed.loaded)
+            assertTrue(innerParsed.entries.any { it.name == "inside.txt" })
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restrictedStorageDetectionCoversSdcardAndEmulatedPaths() {
+        assertTrue(FileManagerEngine.isAndroidRestrictedStoragePath("/storage/emulated/0/Android/data"))
+        assertTrue(FileManagerEngine.isAndroidRestrictedStoragePath("/storage/emulated/0/Android/data/com.example"))
+        assertTrue(FileManagerEngine.isAndroidRestrictedStoragePath("/sdcard/Android/data"))
+        assertTrue(FileManagerEngine.isAndroidRestrictedStoragePath("/sdcard/Android/data/com.example/files"))
+        assertTrue(FileManagerEngine.isAndroidRestrictedStoragePath("/sdcard/Android/obb/com.game"))
+        assertFalse(FileManagerEngine.isAndroidRestrictedStoragePath("/storage/emulated/0/Download"))
+        assertFalse(FileManagerEngine.isAndroidRestrictedStoragePath("/sdcard/Android/media"))
+    }
+
+    @Test
+    fun specialOctalBitsTransferFuseFlagsAndReadTextErrorsWork() {
+        assertEquals("drwxrws---", FileManagerEngine.octalToSymbolic(0x5F8, isDir = true)) // 2770
+        assertEquals("drwxrwx--t", FileManagerEngine.octalToSymbolic(0x3F9, isDir = true)) // 1771
+        assertEquals("-rwsr-xr-x", FileManagerEngine.octalToSymbolic(0x9ED, isDir = false)) // 4755
+        assertEquals("-rwSr--r--", FileManagerEngine.octalToSymbolic(0x9A4, isDir = false)) // 4644
+
+        val fuseCopy = FileManagerEngine.buildTransferScript(listOf("/data/local/tmp/a.txt"), "/storage/emulated/0/Download", move = false)
+        assertTrue("Expected cp -dR for FUSE target: $fuseCopy", fuseCopy.contains("cp -dR --"))
+        val linuxCopy = FileManagerEngine.buildTransferScript(listOf("/data/local/tmp/a.txt"), "/data/local/tmp/out", move = false)
+        assertTrue("Expected cp -a for Linux fs target: $linuxCopy", linuxCopy.contains("cp -a --"))
+
+        val readScript = FileManagerEngine.buildReadTextScript("/nonexistent/file.txt")
+        val syntax = ProcessBuilder("sh", "-n", "-c", readScript).redirectErrorStream(true).start()
+        assertEquals(0, syntax.waitFor())
+        val failedParse = FileManagerEngine.parseReadTextLines(1, listOf("TXT_BEGIN", "TXT_ERR|Could not read file content."))
+        assertTrue(failedParse.isFailure)
+        val missingEnd = FileManagerEngine.parseReadTextLines(0, listOf("TXT_BEGIN"))
+        assertTrue(missingEnd.isFailure)
+    }
 }
