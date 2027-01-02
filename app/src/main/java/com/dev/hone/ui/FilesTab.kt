@@ -228,187 +228,21 @@ fun FilesTab(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        // Quick built-in storage shortcuts (custom folder bookmarks live in the Bookmarks sheet)
+        // Slim full-width Breadcrumb + Toolbar right at the top of Files
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val internalPath = FileManagerEngine.INTERNAL_STORAGE_PATH
-            val quickShortcuts = buildList {
-                add("Internal" to internalPath)
-                add("Download" to "$internalPath/Download")
-                add("Android/data" to "$internalPath/Android/data")
-                if (state.privilege.hasShell) {
-                    add("Root /" to "/")
-                    add("/data" to "/data")
-                }
-            }
-            quickShortcuts.forEach { (label, targetPath) ->
-                val active = !inZip && currentPath == targetPath
-                FilterChip(
-                    selected = active,
-                    onClick = { viewModel.openDirectory(targetPath) },
-                    label = { Text(label, maxLines = 1) },
-                    modifier = Modifier.heightIn(min = 40.dp),
-                )
-            }
-        }
-
-        // Archive browse bar when inspecting inside a ZIP file
-        AnimatedVisibility(visible = zipCtx != null) {
-            zipCtx?.let { zip ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FolderZip,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = zip.archiveName,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "ZIP Archive · Read-only",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = { viewModel.openExtractDialogForCurrentZip() },
-                            enabled = !fm.busy,
-                            modifier = Modifier.heightIn(min = 40.dp),
-                        ) {
-                            Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Extract")
-                        }
-                        IconButton(onClick = { viewModel.closeZipArchive() }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close archive")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Compact storage meter when on Internal Storage root
-        AnimatedVisibility(
-            visible = !inZip && currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null,
-        ) {
-            state.storageInfo?.let { info ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${DexoptEngine.formatBytes(info.freeBytes)} free · ${DexoptEngine.formatBytes(info.totalBytes)} total",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = listing.backend.label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { info.usedFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(CircleShape),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Storage permission banner when on internal storage without direct permission
-        AnimatedVisibility(
-            visible = !inZip && FileManagerEngine.isUnderInternalStorage(currentPath) && !state.hasStoragePermission,
-        ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (state.privilege.hasShell) {
-                            "Using shell backend. Grant All Files Access for faster native I/O."
-                        } else {
-                            "All Files Access is needed to browse internal storage."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilledTonalButton(
-                        onClick = onRequestStorageAccess,
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Text("Grant")
-                    }
-                }
-            }
-        }
-
-        // Breadcrumb bar + Toolbar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
                 onClick = { viewModel.navigateUpDirectory() },
                 enabled = canGoUp && !fm.loading,
+                modifier = Modifier.size(40.dp),
             ) {
-                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Parent folder")
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Parent folder", modifier = Modifier.size(20.dp))
             }
             Row(
                 modifier = Modifier
@@ -422,7 +256,7 @@ fun FilesTab(
                             Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                     val isLast = idx == segments.lastIndex
@@ -433,8 +267,8 @@ fun FilesTab(
                                 else viewModel.openDirectory(segPath)
                             }
                         },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 40.dp),
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                     ) {
                         Text(
                             text = label,
@@ -446,22 +280,33 @@ fun FilesTab(
                     }
                 }
             }
-            IconButton(onClick = { bookmarksSheetOpen = true }) {
+            IconButton(
+                onClick = { bookmarksSheetOpen = true },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    contentDescription = "Folder bookmarks",
+                    contentDescription = "Places and bookmarks",
                     tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(onClick = { viewModel.setFileSearchActive(!fm.searchActive) }) {
+            IconButton(
+                onClick = { viewModel.setFileSearchActive(!fm.searchActive) },
+                modifier = Modifier.size(40.dp),
+            ) {
                 Icon(
                     imageVector = if (fm.searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
                     contentDescription = if (fm.searchActive) "Close search" else "Search files",
+                    modifier = Modifier.size(20.dp),
                 )
             }
             Box {
-                IconButton(onClick = { sortMenuExpanded = true }) {
-                    Icon(Icons.Rounded.Sort, contentDescription = "Sort and view options")
+                IconButton(
+                    onClick = { sortMenuExpanded = true },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(Icons.Rounded.Sort, contentDescription = "Sort and view options", modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
                     FileSortBy.entries.forEach { sortBy ->
@@ -510,8 +355,12 @@ fun FilesTab(
             }
             if (!inZip) {
                 Box {
-                    IconButton(onClick = { addMenuExpanded = true }, enabled = !fm.busy && listing.loaded) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Create file or folder")
+                    IconButton(
+                        onClick = { addMenuExpanded = true },
+                        enabled = !fm.busy && listing.loaded,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "Create file or folder", modifier = Modifier.size(20.dp))
                     }
                     DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
                         DropdownMenuItem(
@@ -535,6 +384,131 @@ fun FilesTab(
             }
         }
 
+        // Slim 1-line storage meter when on Internal Storage root
+        AnimatedVisibility(
+            visible = !inZip && currentPath == FileManagerEngine.INTERNAL_STORAGE_PATH && state.storageInfo != null,
+        ) {
+            state.storageInfo?.let { info ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${DexoptEngine.formatBytes(info.freeBytes)} free / ${DexoptEngine.formatBytes(info.totalBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = listing.backend.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { info.usedFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(CircleShape),
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
+                }
+            }
+        }
+
+        // Archive browse bar when inspecting inside a ZIP file
+        AnimatedVisibility(visible = zipCtx != null) {
+            zipCtx?.let { zip ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "${zip.archiveName} · Read-only",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = { viewModel.openExtractDialogForCurrentZip() },
+                            enabled = !fm.busy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Extract", style = MaterialTheme.typography.labelMedium)
+                        }
+                        IconButton(
+                            onClick = { viewModel.closeZipArchive() },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close archive", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Storage permission banner when on internal storage without direct permission
+        AnimatedVisibility(
+            visible = !inZip && FileManagerEngine.isUnderInternalStorage(currentPath) && !state.hasStoragePermission,
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (state.privilege.hasShell) {
+                            "Using shell backend. Grant All Files Access for faster native I/O."
+                        } else {
+                            "All Files Access is needed to browse internal storage."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = onRequestStorageAccess,
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Text("Grant")
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = fm.searchActive) {
             OutlinedTextField(
                 value = fm.query,
@@ -550,21 +524,22 @@ fun FilesTab(
                 } else {
                     null
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             )
         }
 
         // Contextual multi-select bar
         AnimatedVisibility(visible = fm.selectedPaths.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -573,7 +548,7 @@ fun FilesTab(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(start = 6.dp),
+                        modifier = Modifier.padding(start = 4.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
@@ -626,14 +601,13 @@ fun FilesTab(
         AnimatedVisibility(visible = !inZip && fm.clipboard != null) {
             fm.clipboard?.let { clip ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -648,13 +622,17 @@ fun FilesTab(
                         Button(
                             onClick = { viewModel.pasteClipboardHere() },
                             enabled = !fm.busy && listing.loaded,
-                            modifier = Modifier.heightIn(min = 44.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 38.dp),
                         ) {
                             Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Paste")
                         }
-                        IconButton(onClick = { viewModel.clearFileClipboard() }) {
+                        IconButton(
+                            onClick = { viewModel.clearFileClipboard() },
+                            modifier = Modifier.size(38.dp),
+                        ) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = "Cancel clipboard",
@@ -666,7 +644,7 @@ fun FilesTab(
             }
         }
 
-        // Reserve fixed 3dp slot and delay loading indicator so fast local folders never blink or shift layout.
+        // Hairline divider / busy progress bar
         var showProgressBar by remember { mutableStateOf(false) }
         LaunchedEffect(fm.busy, fm.loading) {
             if (fm.busy) {
@@ -681,15 +659,16 @@ fun FilesTab(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(3.dp),
+                .height(2.dp),
         ) {
             if (showProgressBar) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
+                        .height(2.dp),
                 )
+            } else {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
         }
 
@@ -741,6 +720,7 @@ fun FilesTab(
                             text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${pageListing.path}...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
                         )
                     }
                     pageListing.error.isNotBlank() -> {
@@ -748,7 +728,8 @@ fun FilesTab(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
                         ) {
                             EmptyStateSurface(
                                 title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
@@ -770,7 +751,8 @@ fun FilesTab(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
                         ) {
                             EmptyStateSurface(
                                 title = when {
@@ -817,8 +799,7 @@ fun FilesTab(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(bottom = 10.dp),
+                            contentPadding = PaddingValues(bottom = 6.dp),
                         ) {
                             items(pageEntries, key = { it.path }) { entry ->
                                 val isSelected = entry.path in fm.selectedPaths
@@ -879,14 +860,15 @@ fun FilesTab(
     if (bookmarksSheetOpen) {
         BookmarksBottomSheet(
             bookmarks = fm.bookmarks,
+            hasShell = state.privilege.hasShell,
             currentPath = if (inZip) null else currentPath,
             isCurrentBookmarked = isCurrentBookmarked,
             onToggleCurrent = {
                 if (!inZip) viewModel.toggleBookmark(currentPath)
             },
-            onOpenBookmark = { bm ->
+            onOpenPath = { path ->
                 bookmarksSheetOpen = false
-                viewModel.openDirectory(bm.path)
+                viewModel.openDirectory(path)
             },
             onEditBookmark = { bm ->
                 manageBookmarkTarget = bm
@@ -1027,67 +1009,66 @@ private fun FileRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 58.dp)
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (selectionMode) {
-                Checkbox(checked = selected, onCheckedChange = null)
-            } else {
-                Icon(
-                    imageVector = fileEntryIcon(entry),
-                    contentDescription = null,
-                    tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle.isNotBlank()) {
+                if (selectionMode) {
+                    Checkbox(checked = selected, onCheckedChange = null)
+                } else {
+                    Icon(
+                        imageVector = fileEntryIcon(entry),
+                        contentDescription = null,
+                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
                     Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = entry.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        Icons.Rounded.MoreVert,
-                        contentDescription = "Actions for ${entry.name}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Actions for ${entry.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     if (inZipArchive) {
                         if (!entry.isDirectory) {
@@ -1206,6 +1187,11 @@ private fun FileRow(
                     }
                 }
             }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(start = 48.dp),
+            )
         }
     }
 }
@@ -1635,104 +1621,103 @@ private fun FolderTabStrip(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 4.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(tabScroll),
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                tabs.forEach { tab ->
-                    val active = tab.id == activeTabId
-                    val canClose = tabs.size > 1
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectTab(tab.id) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(
-                                start = 10.dp,
-                                end = if (canClose) 2.dp else 10.dp,
-                                top = 2.dp,
-                                bottom = 2.dp,
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(tabScroll),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    tabs.forEach { tab ->
+                        val active = tab.id == activeTabId
+                        val canClose = tabs.size > 1
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectTab(tab.id) },
                         ) {
-                            if (tab.zipContext != null) {
-                                Icon(
-                                    imageVector = Icons.Rounded.FolderZip,
-                                    contentDescription = null,
-                                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 132.dp),
-                            )
-                            if (canClose) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onCloseTab(tab.id) },
-                                ) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    start = 10.dp,
+                                    end = if (canClose) 2.dp else 10.dp,
+                                    top = 2.dp,
+                                    bottom = 2.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (tab.zipContext != null) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Close tab ${tab.label}",
-                                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
+                                        imageVector = Icons.Rounded.FolderZip,
+                                        contentDescription = null,
+                                        tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
                                     )
+                                }
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 132.dp),
+                                )
+                                if (canClose) {
+                                    IconButton(
+                                        onClick = { onCloseTab(tab.id) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Close tab ${tab.label}",
+                                            tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            VerticalDivider(
-                modifier = Modifier.height(22.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            IconButton(
-                onClick = onAddTab,
-                enabled = tabs.size < FileManagerEngine.MAX_FILE_TABS,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "New folder tab",
-                    tint = if (tabs.size < FileManagerEngine.MAX_FILE_TABS) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    },
-                    modifier = Modifier.size(20.dp),
+                VerticalDivider(
+                    modifier = Modifier.height(22.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
                 )
+                IconButton(
+                    onClick = onAddTab,
+                    enabled = tabs.size < FileManagerEngine.MAX_FILE_TABS,
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New folder tab",
+                        tint = if (tabs.size < FileManagerEngine.MAX_FILE_TABS) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         }
     }
 }
@@ -1741,15 +1726,28 @@ private fun FolderTabStrip(
 @Composable
 private fun BookmarksBottomSheet(
     bookmarks: List<FolderBookmark>,
+    hasShell: Boolean,
     currentPath: String?,
     isCurrentBookmarked: Boolean,
     onToggleCurrent: () -> Unit,
-    onOpenBookmark: (FolderBookmark) -> Unit,
+    onOpenPath: (String) -> Unit,
     onEditBookmark: (FolderBookmark) -> Unit,
     onRemoveBookmark: (FolderBookmark) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val internalPath = FileManagerEngine.INTERNAL_STORAGE_PATH
+    val quickPlaces = remember(hasShell) {
+        buildList {
+            add("Internal" to internalPath)
+            add("Download" to "$internalPath/Download")
+            add("Android/data" to "$internalPath/Android/data")
+            if (hasShell) {
+                add("Root /" to "/")
+                add("/data" to "/data")
+            }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1767,7 +1765,7 @@ private fun BookmarksBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Bookmarks",
+                    text = "Places & Bookmarks",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (currentPath != null) {
@@ -1785,6 +1783,25 @@ private fun BookmarksBottomSheet(
                     }
                 }
             }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickPlaces.forEach { (label, targetPath) ->
+                    val active = currentPath != null && currentPath == targetPath
+                    FilterChip(
+                        selected = active,
+                        onClick = { onOpenPath(targetPath) },
+                        label = { Text(label, maxLines = 1) },
+                        modifier = Modifier.heightIn(min = 38.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             if (bookmarks.isEmpty()) {
                 Surface(
@@ -1804,7 +1821,7 @@ private fun BookmarksBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                        .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(bookmarks, key = { it.path }) { bm ->
@@ -1819,7 +1836,7 @@ private fun BookmarksBottomSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenBookmark(bm) },
+                                .clickable { onOpenPath(bm.path) },
                         ) {
                             Row(
                                 modifier = Modifier
