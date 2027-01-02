@@ -1,6 +1,7 @@
 package com.dev.hone
 
 import com.dev.hone.data.files.CodeSyntaxHighlighter
+import com.dev.hone.data.files.FileBrowserTab
 import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
 import com.dev.hone.data.files.FileSortBy
@@ -8,6 +9,7 @@ import com.dev.hone.data.files.FolderBookmark
 import com.dev.hone.data.files.SortOrder
 import com.dev.hone.data.files.SyntaxLanguage
 import com.dev.hone.data.files.SyntaxTokenType
+import com.dev.hone.data.files.ZipBrowseContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -503,5 +505,20 @@ class FileManagerEngineTest {
         assertTrue(jsonTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
         assertTrue(jsonTokens.any { it.type == SyntaxTokenType.KEYWORD })
         assertTrue(jsonTokens.any { it.type == SyntaxTokenType.NUMBER })
+    }
+
+    @Test
+    fun fileBrowserTabLabelsReflectStorageRootFoldersAndArchives() {
+        assertEquals("Internal", FileBrowserTab(1L, FileManagerEngine.INTERNAL_STORAGE_PATH).label)
+        assertEquals("Download", FileBrowserTab(2L, "/storage/emulated/0/Download").label)
+        assertEquals("Root /", FileBrowserTab(3L, "/").label)
+        assertEquals(
+            "NoMount_v2.4.1.zip",
+            FileBrowserTab(
+                id = 4L,
+                path = "/storage/emulated/0/Download",
+                zipContext = ZipBrowseContext("/storage/emulated/0/Download/NoMount_v2.4.1.zip", "NoMount_v2.4.1.zip"),
+            ).label,
+        )
     }
 }

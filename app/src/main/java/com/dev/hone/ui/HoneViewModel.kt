@@ -19,6 +19,7 @@ import com.dev.hone.data.dexopt.SystemCacheStats
 import com.dev.hone.data.dexopt.ThemePreference
 import com.dev.hone.data.files.DirectoryListing
 import com.dev.hone.data.files.FileAccessBackend
+import com.dev.hone.data.files.FileBrowserTab
 import com.dev.hone.data.files.FileClipboard
 import com.dev.hone.data.files.FileClipboardMode
 import com.dev.hone.data.files.FileEntry
@@ -76,6 +77,8 @@ data class TextEditorState(
 )
 
 data class FileManagerUiState(
+    val tabs: List<FileBrowserTab> = listOf(FileBrowserTab(id = 1L)),
+    val activeTabId: Long = 1L,
     val listing: DirectoryListing = DirectoryListing(),
     val zipContext: ZipBrowseContext? = null,
     val loading: Boolean = false,
@@ -161,6 +164,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
     private val accessSeq = AtomicLong(0L)
     private val dirJobRef = AtomicReference<Job?>(null)
     private val dirSeq = AtomicLong(0L)
+    private val tabIdGen = AtomicLong(1L)
     private val editorLoadSeq = AtomicLong(0L)
     private val folderScrollPositions = LinkedHashMap<String, Pair<Int, Int>>(32, 0.75f, true)
     private var lastHandledWipeSeq: Long = DexoptForegroundService.runtimeState.value.wipeSuccessSeq
@@ -256,7 +260,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         downloadCancelled.set(true)
         AppUpdater.disconnectActive(activeUpdateConnRef)
         updateDownloadJob?.cancel()
-        cleanupStagedZip(_filesState.value.zipContext)
+        val fmSnap = _filesState.value
+        cleanupStagedZipIfUnused(fmSnap.zipContext, emptyList())
+        fmSnap.tabs.forEach { tab -> cleanupStagedZipIfUnused(tab.zipContext, emptyList()) }
         super.onCleared()
     }
 
@@ -962,27 +968,131 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun cleanupStagedZip(ctx: ZipBrowseContext?) {
-        if (ctx != null && ctx.isStagedCopy && !ctx.resolvedLocalPath.isNullOrBlank()) {
+    private fun cleanupStagedZipIfUnused(ctx: ZipBrowseContext?, remainingTabs: List<FileBrowserTab>) {
+        if (ctx == null || !ctx.isStagedCopy || ctx.resolvedLocalPath.isNullOrBlank()) return
+        if (remainingTabs.none { it.zipContext?.resolvedLocalPath == ctx.resolvedLocalPath }) {
             runCatching { File(ctx.resolvedLocalPath).delete() }
         }
+    }
+
+    private fun updateActiveTab(
+        tabs: List<FileBrowserTab>,
+        activeTabId: Long,
+        path: String,
+        zipContext: ZipBrowseContext?,
+    ): List<FileBrowserTab> = tabs.map { tab ->
+        if (tab.id == activeTabId) tab.copy(path = path, zipContext = zipContext) else tab
+    }
+
+    fun addFileTab(initialPath: String? = null) {
+        val fm = _filesState.value
+        if (fm.tabs.size >= FileManagerEngine.MAX_FILE_TABS) {
+            _state.update {
+                it.copy(
+                    localNotice = "Maximum ${FileManagerEngine.MAX_FILE_TABS} folder tabs open.",
+                    localNoticeIsError = false,
+                )
+            }
+            return
+        }
+        val fallbackPath = fm.zipContext?.let { FileManagerEngine.parentPath(it.archivePath) }
+            ?: fm.listing.path
+        val targetPath = runCatching {
+            FileManagerEngine.normalizePath(initialPath ?: fallbackPath)
+        }.getOrDefault(FileManagerEngine.INTERNAL_STORAGE_PATH)
+        val newTab = FileBrowserTab(id = tabIdGen.incrementAndGet(), path = targetPath)
+        _filesState.update {
+            it.copy(
+                tabs = it.tabs + newTab,
+                activeTabId = newTab.id,
+            )
+        }
+        openDirectory(targetPath, clearSelection = true, navDirection = 0, switchingTab = true)
+    }
+
+    private fun loadTabContent(tab: FileBrowserTab) {
+        val zip = tab.zipContext
+        if (zip != null) {
+            openZipDirectoryInternal(
+                archivePath = zip.archivePath,
+                archiveName = zip.archiveName,
+                innerPath = zip.innerPath,
+                useShell = zip.useShell,
+                existingLocalPath = zip.resolvedLocalPath,
+                existingIsStaged = zip.isStagedCopy,
+                clearSelection = true,
+                navDirection = 0,
+                switchingTab = true,
+            )
+        } else {
+            openDirectory(tab.path, clearSelection = true, navDirection = 0, switchingTab = true)
+        }
+    }
+
+    fun selectFileTab(tabId: Long) {
+        val fm = _filesState.value
+        if (tabId == fm.activeTabId) return
+        val target = fm.tabs.firstOrNull { it.id == tabId } ?: return
+        _filesState.update {
+            it.copy(
+                activeTabId = target.id,
+                selectedPaths = emptySet(),
+                query = "",
+                searchActive = false,
+            )
+        }
+        loadTabContent(target)
+    }
+
+    fun closeFileTab(tabId: Long) {
+        val fm = _filesState.value
+        if (fm.tabs.size <= 1) return
+        val idx = fm.tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val closing = fm.tabs[idx]
+        val remaining = fm.tabs.filterNot { it.id == tabId }
+        cleanupStagedZipIfUnused(closing.zipContext, remaining)
+        if (tabId != fm.activeTabId) {
+            _filesState.update { it.copy(tabs = remaining) }
+            return
+        }
+        val nextTab = remaining[(idx - 1).coerceAtLeast(0)]
+        _filesState.update {
+            it.copy(
+                tabs = remaining,
+                activeTabId = nextTab.id,
+                selectedPaths = emptySet(),
+                query = "",
+                searchActive = false,
+            )
+        }
+        loadTabContent(nextTab)
     }
 
     fun openDirectory(
         path: String,
         clearSelection: Boolean = true,
         navDirection: Int? = null,
+        switchingTab: Boolean = false,
     ) {
         val target = runCatching { FileManagerEngine.normalizePath(path) }.getOrDefault(FileManagerEngine.INTERNAL_STORAGE_PATH)
-        val prevZip = _filesState.value.zipContext
-        if (prevZip != null) cleanupStagedZip(prevZip)
-        val prevPath = if (prevZip != null) FileManagerEngine.parentPath(prevZip.archivePath) else _filesState.value.listing.path
+        val snapBefore = _filesState.value
+        val activeId = snapBefore.activeTabId
+        val prevZip = snapBefore.zipContext
+        if (!switchingTab && prevZip != null) {
+            val otherTabs = snapBefore.tabs.filterNot { it.id == activeId }
+            cleanupStagedZipIfUnused(prevZip, otherTabs)
+        }
+        val prevPath = if (prevZip != null) FileManagerEngine.parentPath(prevZip.archivePath) else snapBefore.listing.path
         val dir = navDirection ?: if (prevZip != null) -1 else inferNavDirection(prevPath, target)
         val seq = dirSeq.incrementAndGet()
         val job = viewModelScope.launch {
+            if (seq != dirSeq.get()) return@launch
             _filesState.update {
                 it.copy(
+                    tabs = updateActiveTab(it.tabs, activeId, target, zipContext = null),
                     zipContext = null,
+                    listing = if (switchingTab) DirectoryListing(path = target, loaded = false) else it.listing,
                     loading = true,
                     selectedPaths = if (clearSelection) emptySet() else it.selectedPaths,
                     query = if (clearSelection) "" else it.query,
@@ -1007,6 +1117,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             if (seq != dirSeq.get()) return@launch
             _filesState.update {
                 it.copy(
+                    tabs = updateActiveTab(it.tabs, activeId, listing.path, zipContext = null),
                     zipContext = null,
                     listing = listing,
                     loading = false,
@@ -1066,13 +1177,19 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         existingIsStaged: Boolean,
         clearSelection: Boolean,
         navDirection: Int,
+        switchingTab: Boolean = false,
     ) {
-        val prevZip = _filesState.value.zipContext
-        if (prevZip != null && prevZip.archivePath != archivePath) {
-            cleanupStagedZip(prevZip)
+        val snapBefore = _filesState.value
+        val activeId = snapBefore.activeTabId
+        val prevZip = snapBefore.zipContext
+        if (!switchingTab && prevZip != null && prevZip.archivePath != archivePath) {
+            val otherTabs = snapBefore.tabs.filterNot { it.id == activeId }
+            cleanupStagedZipIfUnused(prevZip, otherTabs)
         }
+        val parentFolder = FileManagerEngine.parentPath(archivePath)
         val seq = dirSeq.incrementAndGet()
         val job = viewModelScope.launch {
+            if (seq != dirSeq.get()) return@launch
             val nextCtx = ZipBrowseContext(
                 archivePath = archivePath,
                 archiveName = archiveName,
@@ -1083,7 +1200,9 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
             )
             _filesState.update {
                 it.copy(
+                    tabs = updateActiveTab(it.tabs, activeId, parentFolder, zipContext = nextCtx),
                     zipContext = nextCtx,
+                    listing = if (switchingTab) DirectoryListing(path = innerPath, loaded = false) else it.listing,
                     loading = true,
                     selectedPaths = if (clearSelection) emptySet() else it.selectedPaths,
                     query = if (clearSelection) "" else it.query,
@@ -1115,9 +1234,11 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
+            val resolvedCtx = nextCtx.copy(resolvedLocalPath = localPath, isStagedCopy = isStaged)
             _filesState.update {
                 it.copy(
-                    zipContext = nextCtx.copy(resolvedLocalPath = localPath, isStagedCopy = isStaged),
+                    tabs = updateActiveTab(it.tabs, activeId, parentFolder, zipContext = resolvedCtx),
+                    zipContext = resolvedCtx,
                     listing = listing,
                     loading = false,
                     navigationDirection = navDirection,
@@ -1446,6 +1567,7 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
         val entries = _filesState.value.listing.entries
         val pathSnap = _filesState.value.listing.path
         val zipSnap = _filesState.value.zipContext?.archivePath
+        val tabSnap = _filesState.value.activeTabId
         _filesState.update { it.copy(sortBy = sortBy, sortOrder = order) }
         if (entries.size > 1) {
             viewModelScope.launch {
@@ -1453,7 +1575,8 @@ class HoneViewModel(application: Application) : AndroidViewModel(application) {
                     FileManagerEngine.sortEntries(entries, sortBy, order)
                 }
                 _filesState.update { fm ->
-                    if (fm.listing.path == pathSnap &&
+                    if (fm.activeTabId == tabSnap &&
+                        fm.listing.path == pathSnap &&
                         fm.zipContext?.archivePath == zipSnap &&
                         fm.sortBy == sortBy &&
                         fm.sortOrder == order

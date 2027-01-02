@@ -80,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -102,6 +103,7 @@ import com.dev.hone.data.dexopt.ThemePreference
 import com.dev.hone.data.shell.ShizukuStatus
 import com.dev.hone.data.updater.UpdateChannel
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @Composable
 fun HoneRoot(
@@ -165,12 +167,13 @@ private fun HoneAppShell(
         initialPage = state.activeTab.ordinal,
         pageCount = { tabs.size },
     )
+    val pagerScope = rememberCoroutineScope()
 
     val currentActiveTab by rememberUpdatedState(state.activeTab)
 
     LaunchedEffect(state.activeTab) {
         val target = state.activeTab.ordinal
-        if (pagerState.currentPage != target) {
+        if (pagerState.targetPage != target) {
             pagerState.animateScrollToPage(target)
         }
     }
@@ -328,7 +331,8 @@ private fun HoneAppShell(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 HoneTab.entries.forEach { tab ->
-                    val selected = state.activeTab == tab
+                    // Follow pagerState.targetPage so the indicator tracks swipes immediately instead of waiting for settledPage.
+                    val selected = pagerState.targetPage == tab.ordinal
                     val icon = when (tab) {
                         HoneTab.OPTIMIZE -> if (selected) Icons.Rounded.Speed else Icons.Outlined.Speed
                         HoneTab.CACHES -> if (selected) Icons.Rounded.CleaningServices else Icons.Outlined.CleaningServices
@@ -336,7 +340,12 @@ private fun HoneAppShell(
                     }
                     NavigationBarItem(
                         selected = selected,
-                        onClick = { viewModel.selectTab(tab) },
+                        onClick = {
+                            viewModel.selectTab(tab)
+                            if (pagerState.targetPage != tab.ordinal) {
+                                pagerScope.launch { pagerState.animateScrollToPage(tab.ordinal) }
+                            }
+                        },
                         icon = { Icon(icon, contentDescription = null) },
                         label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )

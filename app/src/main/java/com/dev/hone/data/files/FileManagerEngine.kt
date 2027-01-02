@@ -43,6 +43,7 @@ object FileManagerEngine {
     const val EDITOR_MIN_FONT_SP = 8f
     const val EDITOR_MAX_FONT_SP = 24f
     const val EDITOR_DEFAULT_FONT_SP = 12f
+    const val MAX_FILE_TABS = 8
 
     private val OCTAL_MODE_RE = Regex("^[0-7]{3,4}$")
     private val TIMESTAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)

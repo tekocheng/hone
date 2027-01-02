@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -110,6 +111,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -148,6 +150,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dev.hone.data.dexopt.DexoptEngine
 import com.dev.hone.data.files.CodeSyntaxHighlighter
+import com.dev.hone.data.files.FileBrowserTab
 import com.dev.hone.data.files.FileClipboardMode
 import com.dev.hone.data.files.FileEntry
 import com.dev.hone.data.files.FileManagerEngine
@@ -707,7 +710,7 @@ fun FilesTab(
         ) {
             AnimatedContent(
                 targetState = listing,
-                contentKey = { Triple(zipCtx?.archivePath, it.path, Pair(it.loaded, it.error.isNotBlank())) },
+                contentKey = { Triple(fm.activeTabId, zipCtx?.archivePath, Triple(it.path, it.loaded, it.error.isNotBlank())) },
                 transitionSpec = {
                     val dir = fm.navigationDirection
                     val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
@@ -797,7 +800,7 @@ fun FilesTab(
                         }
                     }
                     else -> {
-                        val scrollKey = if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
+                        val scrollKey = "tab:${fm.activeTabId}:" + if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
                         val listState = remember(scrollKey) {
                             val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
                             LazyListState(savedIndex, savedOffset)
@@ -815,7 +818,7 @@ fun FilesTab(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(bottom = 14.dp),
+                            contentPadding = PaddingValues(bottom = 10.dp),
                         ) {
                             items(pageEntries, key = { it.path }) { entry ->
                                 val isSelected = entry.path in fm.selectedPaths
@@ -840,6 +843,7 @@ fun FilesTab(
                                         else viewModel.openOrShareFile(entry, share = true)
                                     },
                                     onOpenZip = { viewModel.openZipArchive(entry) },
+                                    onOpenInNewTab = { viewModel.addFileTab(entry.path) },
                                     onToggleBookmark = { viewModel.toggleBookmark(entry.path, entry.name) },
                                     onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
                                     onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
@@ -859,6 +863,15 @@ fun FilesTab(
                 }
             }
         }
+
+        // Thumb-friendly multi-folder tab strip docked at the bottom of Files tab
+        FolderTabStrip(
+            tabs = fm.tabs,
+            activeTabId = fm.activeTabId,
+            onSelectTab = { viewModel.selectFileTab(it) },
+            onCloseTab = { viewModel.closeFileTab(it) },
+            onAddTab = { viewModel.addFileTab() },
+        )
     }
 
     // --- File Manager Dialogs ---
@@ -990,6 +1003,7 @@ private fun FileRow(
     onEditText: () -> Unit,
     onShare: () -> Unit,
     onOpenZip: () -> Unit,
+    onOpenInNewTab: () -> Unit,
     onToggleBookmark: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
@@ -1100,6 +1114,11 @@ private fun FileRow(
                         )
                     } else {
                         if (entry.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("Open in New Tab") },
+                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onOpenInNewTab() },
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Folder") },
                                 leadingIcon = {
@@ -1596,6 +1615,126 @@ private fun ExtractZipDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
+}
+
+@Composable
+private fun FolderTabStrip(
+    tabs: List<FileBrowserTab>,
+    activeTabId: Long,
+    onSelectTab: (Long) -> Unit,
+    onCloseTab: (Long) -> Unit,
+    onAddTab: () -> Unit,
+) {
+    val tabScroll = rememberScrollState()
+    var prevCount by remember { mutableIntStateOf(tabs.size) }
+    LaunchedEffect(tabs.size) {
+        if (tabs.size > prevCount) {
+            tabScroll.animateScrollTo(tabScroll.maxValue)
+        }
+        prevCount = tabs.size
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(tabScroll),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                tabs.forEach { tab ->
+                    val active = tab.id == activeTabId
+                    val canClose = tabs.size > 1
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectTab(tab.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                start = 10.dp,
+                                end = if (canClose) 2.dp else 10.dp,
+                                top = 2.dp,
+                                bottom = 2.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (tab.zipContext != null) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderZip,
+                                    contentDescription = null,
+                                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 132.dp),
+                            )
+                            if (canClose) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onCloseTab(tab.id) },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close tab ${tab.label}",
+                                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalDivider(
+                modifier = Modifier.height(22.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            IconButton(
+                onClick = onAddTab,
+                enabled = tabs.size < FileManagerEngine.MAX_FILE_TABS,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "New folder tab",
+                    tint = if (tabs.size < FileManagerEngine.MAX_FILE_TABS) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

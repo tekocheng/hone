@@ -105,3 +105,17 @@ data class TextEditorChunk(
     val lineCount: Int,
     val joinsNextWithoutNewline: Boolean = false,
 )
+
+@Immutable
+data class FileBrowserTab(
+    val id: Long,
+    val path: String = FileManagerEngine.INTERNAL_STORAGE_PATH,
+    val zipContext: ZipBrowseContext? = null,
+) {
+    val label: String
+        get() = when {
+            zipContext != null -> zipContext.archiveName
+            path == FileManagerEngine.INTERNAL_STORAGE_PATH -> "Internal"
+            else -> FileManagerEngine.defaultBookmarkLabel(path)
+        }
+}
