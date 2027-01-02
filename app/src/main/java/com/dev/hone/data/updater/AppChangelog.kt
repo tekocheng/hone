@@ -19,7 +19,7 @@ object AppChangelog {
                 "Added hybrid File Manager (direct /storage/emulated/0 + Root/Shizuku shell fallback) with full-bleed rows, pull-to-refresh, onResume auto-sync, bottom multi-folder tab bar (up to 8 tabs), and Places & Bookmarks sheet.",
                 "Added in-place ZIP archive browsing (text preview, open/share, full or selective extraction with ZIP-Slip guard), ZIP compression, and Sort by Type.",
                 "Built virtualized chunked UTF-8 code/text editor (up to 1 MiB) with Light/Dark syntax highlighting (XML, Markdown, JSON, Shell, Config, Code), aligned line numbers, pinch & -/+ font scale (8sp-24sp), Find in file, and inline block editing.",
-                "Collapsed top bar actions into Refresh + overflow menu and eliminated pager swipe and file list recomposition jank.",
+                "Collapsed top bar actions into Refresh + overflow menu, added offline in-app Changelog dialog, and eliminated pager swipe and file list recomposition jank.",
             ),
         ),
         ChangelogRelease(
