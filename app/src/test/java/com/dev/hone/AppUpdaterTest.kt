@@ -1,5 +1,6 @@
 package com.dev.hone
 
+import com.dev.hone.data.updater.AppChangelog
 import com.dev.hone.data.updater.AppUpdater
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
@@ -234,6 +235,23 @@ class AppUpdaterTest {
             assertNull(ref.get())
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun appChangelogEntriesAreValidAndStrictlyDescending() {
+        val releases = AppChangelog.releases
+        assertTrue(releases.isNotEmpty())
+        val parsed = releases.map { rel ->
+            assertTrue("Expected changes for ${rel.version}", rel.changes.isNotEmpty())
+            assertTrue("Expected ISO date for ${rel.version}", Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(rel.date))
+            AppUpdater.parseVersion(rel.version) ?: error("Invalid changelog version: ${rel.version}")
+        }
+        for (i in 0 until parsed.lastIndex) {
+            assertTrue(
+                "Changelog must be ordered newest first: ${releases[i].version} vs ${releases[i + 1].version}",
+                parsed[i] > parsed[i + 1],
+            )
         }
     }
 }

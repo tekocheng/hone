@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -102,6 +103,8 @@ import com.dev.hone.R
 import com.dev.hone.data.dexopt.AppCacheConfirmMode
 import com.dev.hone.data.dexopt.ThemePreference
 import com.dev.hone.data.shell.ShizukuStatus
+import com.dev.hone.data.updater.AppChangelog
+import com.dev.hone.data.updater.ChangelogRelease
 import com.dev.hone.data.updater.UpdateChannel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -163,6 +166,7 @@ private fun HoneAppShell(
         if (q.isEmpty()) state.packages else state.packages.filter { it.lowercase().contains(q) }
     }
     var appMenuExpanded by remember { mutableStateOf(false) }
+    var showChangelogDialog by remember { mutableStateOf(false) }
     val tabs = HoneTab.entries
     val pagerState = rememberPagerState(
         initialPage = state.activeTab.ordinal,
@@ -289,6 +293,20 @@ private fun HoneAppShell(
                                         onClick = {
                                             appMenuExpanded = false
                                             viewModel.setShowUpdateDialog(true)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Changelog") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.History,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            appMenuExpanded = false
+                                            showChangelogDialog = true
                                         },
                                     )
                                     DropdownMenuItem(
@@ -521,7 +539,19 @@ private fun HoneAppShell(
             onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
             onGrantInstallPermission = { viewModel.openInstallPermissionSettings() },
             onInstallVerifiedUpdate = { viewModel.installVerifiedUpdate() },
+            onOpenChangelog = {
+                viewModel.setShowUpdateDialog(false)
+                showChangelogDialog = true
+            },
             onDismiss = { viewModel.setShowUpdateDialog(false) },
+        )
+    }
+
+    if (showChangelogDialog) {
+        ChangelogDialog(
+            releases = AppChangelog.releases,
+            installedVersion = BuildConfig.VERSION_NAME,
+            onDismiss = { showChangelogDialog = false },
         )
     }
 }
@@ -950,6 +980,7 @@ private fun UpdateDialog(
     onCancelUpdateDownload: () -> Unit,
     onGrantInstallPermission: () -> Unit,
     onInstallVerifiedUpdate: () -> Unit,
+    onOpenChangelog: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val update = state.availableUpdate
@@ -962,11 +993,23 @@ private fun UpdateDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Installed: v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Installed: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onOpenChangelog) {
+                        Text("Changelog")
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Release channel", style = MaterialTheme.typography.labelLarge)
                     Row(
@@ -1145,6 +1188,94 @@ private fun UpdateDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(if (state.downloadingUpdate) "Hide" else "Close")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChangelogDialog(
+    releases: List<ChangelogRelease>,
+    installedVersion: String,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Changelog")
+                Text(
+                    text = "Installed: v$installedVersion",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(releases, key = { it.version }) { release ->
+                    val isCurrent = installedVersion == release.version ||
+                        installedVersion.startsWith("${release.version}-")
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isCurrent) "v${release.version} (Current)" else "v${release.version}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = release.date,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            release.changes.forEach { item ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = item,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
             }
         },
     )
