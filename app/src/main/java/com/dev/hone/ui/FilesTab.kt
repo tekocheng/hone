@@ -1,17 +1,10 @@
 package com.dev.hone.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -672,10 +665,32 @@ fun FilesTab(
             }
         }
 
-        // Main directory contents with pull-to-refresh, directional slide/fade transition, and per-folder scroll restore
+        // Main directory contents with pull-to-refresh and per-tab scroll restore
         var isPullRefreshing by remember { mutableStateOf(false) }
         LaunchedEffect(fm.loading) {
             if (!fm.loading) isPullRefreshing = false
+        }
+        val onRowClick = remember(viewModel) { { entry: FileEntry -> viewModel.onFileEntryClick(entry) } }
+        val onRowLongClick = remember(viewModel) { { entry: FileEntry -> viewModel.toggleFileSelection(entry.path) } }
+        val onRowAction = remember(viewModel, inZip) {
+            { entry: FileEntry, action: FileRowAction ->
+                when (action) {
+                    FileRowAction.OPEN_EXTERNAL -> if (inZip) viewModel.openOrShareZipEntry(entry, share = false) else viewModel.openOrShareFile(entry, share = false)
+                    FileRowAction.EDIT_TEXT -> if (inZip) viewModel.openZipTextEntry(entry) else viewModel.openTextEditor(entry)
+                    FileRowAction.SHARE -> if (inZip) viewModel.openOrShareZipEntry(entry, share = true) else viewModel.openOrShareFile(entry, share = true)
+                    FileRowAction.OPEN_ZIP -> viewModel.openZipArchive(entry)
+                    FileRowAction.OPEN_NEW_TAB -> viewModel.addFileTab(entry.path)
+                    FileRowAction.TOGGLE_BOOKMARK -> viewModel.toggleBookmark(entry.path, entry.name)
+                    FileRowAction.COPY -> viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path))
+                    FileRowAction.MOVE -> viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path))
+                    FileRowAction.RENAME -> viewModel.openRenameDialog(entry)
+                    FileRowAction.COMPRESS -> viewModel.openCompressDialog(listOf(entry))
+                    FileRowAction.EXTRACT -> if (inZip) viewModel.extractZipEntriesToArchiveFolder(listOf(entry.path)) else viewModel.openExtractDialog(entry)
+                    FileRowAction.CHMOD -> viewModel.openChmodDialog(entry)
+                    FileRowAction.PROPERTIES -> viewModel.openPropertiesDialog(entry)
+                    FileRowAction.DELETE -> viewModel.requestDeleteEntries(listOf(entry))
+                }
+            }
         }
         PullToRefreshBox(
             isRefreshing = isPullRefreshing,
@@ -687,158 +702,110 @@ fun FilesTab(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            AnimatedContent(
-                targetState = listing,
-                contentKey = { Triple(fm.activeTabId, zipCtx?.archivePath, Triple(it.path, it.loaded, it.error.isNotBlank())) },
-                transitionSpec = {
-                    val dir = fm.navigationDirection
-                    val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(180, easing = FastOutSlowInEasing)
-                    val exitSpec = tween<androidx.compose.ui.unit.IntOffset>(120, easing = FastOutSlowInEasing)
-                    if (dir > 0) {
-                        (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { it / 10 })
-                            .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { -it / 12 })
-                    } else if (dir < 0) {
-                        (fadeIn(tween(160)) + slideInHorizontally(enterSpec) { -it / 10 })
-                            .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(exitSpec) { it / 12 })
-                    } else {
-                        fadeIn(tween(130)).togetherWith(fadeOut(tween(90)))
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "fm_directory_listing",
-            ) { pageListing ->
-                val pageEntries = remember(pageListing.entries, fm.showHidden, fm.query) {
-                    val q = fm.query.trim()
-                    pageListing.entries.filter { entry ->
-                        (fm.showHidden || !entry.isHidden) &&
-                            (q.isEmpty() || entry.name.contains(q, ignoreCase = true))
-                    }
+            when {
+                !listing.loaded && listing.error.isBlank() -> {
+                    Text(
+                        text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${listing.path}...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
                 }
-                when {
-                    !pageListing.loaded && pageListing.error.isBlank() -> {
-                        Text(
-                            text = if (zipCtx != null) "Reading ${zipCtx.archiveName}..." else "Reading ${pageListing.path}...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp),
+                listing.error.isNotBlank() -> {
+                    val needsStorage = !inZip && FileManagerEngine.isUnderInternalStorage(listing.path) && !state.hasStoragePermission && !state.privilege.hasShell
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        EmptyStateSurface(
+                            title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
+                            body = listing.error,
+                            actionLabel = when {
+                                inZip -> "Close Archive"
+                                needsStorage -> "Grant Storage Access"
+                                else -> "Retry"
+                            },
+                            onAction = when {
+                                inZip -> ({ viewModel.closeZipArchive() })
+                                needsStorage -> onRequestStorageAccess
+                                else -> ({ viewModel.refreshCurrentDirectory() })
+                            },
                         )
                     }
-                    pageListing.error.isNotBlank() -> {
-                        val needsStorage = !inZip && FileManagerEngine.isUnderInternalStorage(pageListing.path) && !state.hasStoragePermission && !state.privilege.hasShell
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(16.dp),
-                        ) {
-                            EmptyStateSurface(
-                                title = if (inZip) "Cannot open ZIP archive" else "Cannot open folder",
-                                body = pageListing.error,
-                                actionLabel = when {
-                                    inZip -> "Close Archive"
-                                    needsStorage -> "Grant Storage Access"
-                                    else -> "Retry"
-                                },
-                                onAction = when {
-                                    inZip -> ({ viewModel.closeZipArchive() })
-                                    needsStorage -> onRequestStorageAccess
-                                    else -> ({ viewModel.refreshCurrentDirectory() })
-                                },
+                }
+                visibleEntries.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                    ) {
+                        EmptyStateSurface(
+                            title = when {
+                                fm.query.isNotBlank() -> "No matching items"
+                                inZip -> "Empty archive folder"
+                                else -> "Empty folder"
+                            },
+                            body = when {
+                                fm.query.isNotBlank() -> "No item here matches '${fm.query}'."
+                                !fm.showHidden && listing.entries.any { it.isHidden } -> "This folder only contains hidden dotfiles."
+                                inZip -> "This archive directory does not contain any entries."
+                                else -> "Create a new folder or file, or paste copied items here."
+                            },
+                            actionLabel = when {
+                                fm.query.isNotBlank() -> "Clear Search"
+                                !fm.showHidden && listing.entries.any { it.isHidden } -> "Show Hidden Files"
+                                inZip -> "Close Archive"
+                                else -> "New Folder"
+                            },
+                            onAction = when {
+                                fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
+                                !fm.showHidden && listing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
+                                inZip -> ({ viewModel.closeZipArchive() })
+                                else -> ({ viewModel.openCreateDialog(isDirectory = true) })
+                            },
+                        )
+                    }
+                }
+                else -> {
+                    val scrollKey = "tab:${fm.activeTabId}:" + if (zipCtx != null) "zip:${zipCtx.archivePath}:${listing.path}" else listing.path
+                    val listState = remember(scrollKey) {
+                        val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
+                        LazyListState(savedIndex, savedOffset)
+                    }
+                    DisposableEffect(scrollKey) {
+                        onDispose {
+                            viewModel.saveFolderScroll(
+                                scrollKey,
+                                listState.firstVisibleItemIndex,
+                                listState.firstVisibleItemScrollOffset,
                             )
                         }
                     }
-                    pageEntries.isEmpty() -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(16.dp),
-                        ) {
-                            EmptyStateSurface(
-                                title = when {
-                                    fm.query.isNotBlank() -> "No matching items"
-                                    inZip -> "Empty archive folder"
-                                    else -> "Empty folder"
-                                },
-                                body = when {
-                                    fm.query.isNotBlank() -> "No item here matches '${fm.query}'."
-                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> "This folder only contains hidden dotfiles."
-                                    inZip -> "This archive directory does not contain any entries."
-                                    else -> "Create a new folder or file, or paste copied items here."
-                                },
-                                actionLabel = when {
-                                    fm.query.isNotBlank() -> "Clear Search"
-                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> "Show Hidden Files"
-                                    inZip -> "Close Archive"
-                                    else -> "New Folder"
-                                },
-                                onAction = when {
-                                    fm.query.isNotBlank() -> ({ viewModel.updateFileQuery("") })
-                                    !fm.showHidden && pageListing.entries.any { it.isHidden } -> ({ viewModel.toggleShowHiddenFiles() })
-                                    inZip -> ({ viewModel.closeZipArchive() })
-                                    else -> ({ viewModel.openCreateDialog(isDirectory = true) })
-                                },
+                    val selectionActive = fm.selectedPaths.isNotEmpty()
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 6.dp),
+                    ) {
+                        items(
+                            items = visibleEntries,
+                            key = { it.path },
+                            contentType = { if (it.isDirectory) 0 else 1 },
+                        ) { entry ->
+                            val isSelected = selectionActive && entry.path in fm.selectedPaths
+                            FileRow(
+                                entry = entry,
+                                selected = isSelected,
+                                selectionMode = selectionActive,
+                                inZipArchive = inZip,
+                                isBookmarked = !inZip && entry.isDirectory && entry.path in bookmarkedPaths,
+                                onClick = onRowClick,
+                                onLongClick = onRowLongClick,
+                                onAction = onRowAction,
                             )
-                        }
-                    }
-                    else -> {
-                        val scrollKey = "tab:${fm.activeTabId}:" + if (zipCtx != null) "zip:${zipCtx.archivePath}:${pageListing.path}" else pageListing.path
-                        val listState = remember(scrollKey) {
-                            val (savedIndex, savedOffset) = viewModel.savedFolderScroll(scrollKey)
-                            LazyListState(savedIndex, savedOffset)
-                        }
-                        DisposableEffect(scrollKey) {
-                            onDispose {
-                                viewModel.saveFolderScroll(
-                                    scrollKey,
-                                    listState.firstVisibleItemIndex,
-                                    listState.firstVisibleItemScrollOffset,
-                                )
-                            }
-                        }
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 6.dp),
-                        ) {
-                            items(pageEntries, key = { it.path }) { entry ->
-                                val isSelected = entry.path in fm.selectedPaths
-                                FileRow(
-                                    entry = entry,
-                                    selected = isSelected,
-                                    selectionMode = fm.selectedPaths.isNotEmpty(),
-                                    inZipArchive = inZip,
-                                    isBookmarked = !inZip && entry.isDirectory && entry.path in bookmarkedPaths,
-                                    onClick = { viewModel.onFileEntryClick(entry) },
-                                    onLongClick = { viewModel.toggleFileSelection(entry.path) },
-                                    onOpenExternal = {
-                                        if (inZip) viewModel.openOrShareZipEntry(entry, share = false)
-                                        else viewModel.openOrShareFile(entry, share = false)
-                                    },
-                                    onEditText = {
-                                        if (inZip) viewModel.openZipTextEntry(entry)
-                                        else viewModel.openTextEditor(entry)
-                                    },
-                                    onShare = {
-                                        if (inZip) viewModel.openOrShareZipEntry(entry, share = true)
-                                        else viewModel.openOrShareFile(entry, share = true)
-                                    },
-                                    onOpenZip = { viewModel.openZipArchive(entry) },
-                                    onOpenInNewTab = { viewModel.addFileTab(entry.path) },
-                                    onToggleBookmark = { viewModel.toggleBookmark(entry.path, entry.name) },
-                                    onCopy = { viewModel.stageFileClipboard(FileClipboardMode.COPY, listOf(entry.path)) },
-                                    onMove = { viewModel.stageFileClipboard(FileClipboardMode.MOVE, listOf(entry.path)) },
-                                    onRename = { viewModel.openRenameDialog(entry) },
-                                    onCompress = { viewModel.openCompressDialog(listOf(entry)) },
-                                    onExtract = {
-                                        if (inZip) viewModel.extractZipEntriesToArchiveFolder(listOf(entry.path))
-                                        else viewModel.openExtractDialog(entry)
-                                    },
-                                    onChmod = { viewModel.openChmodDialog(entry) },
-                                    onProperties = { viewModel.openPropertiesDialog(entry) },
-                                    onDelete = { viewModel.requestDeleteEntries(listOf(entry)) },
-                                )
-                            }
                         }
                     }
                 }
@@ -971,6 +938,23 @@ fun FilesTab(
     }
 }
 
+private enum class FileRowAction {
+    OPEN_EXTERNAL,
+    EDIT_TEXT,
+    SHARE,
+    OPEN_ZIP,
+    OPEN_NEW_TAB,
+    TOGGLE_BOOKMARK,
+    COPY,
+    MOVE,
+    RENAME,
+    COMPRESS,
+    EXTRACT,
+    CHMOD,
+    PROPERTIES,
+    DELETE,
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
@@ -979,220 +963,219 @@ private fun FileRow(
     selectionMode: Boolean,
     inZipArchive: Boolean,
     isBookmarked: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onOpenExternal: () -> Unit,
-    onEditText: () -> Unit,
-    onShare: () -> Unit,
-    onOpenZip: () -> Unit,
-    onOpenInNewTab: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onCopy: () -> Unit,
-    onMove: () -> Unit,
-    onRename: () -> Unit,
-    onCompress: () -> Unit,
-    onExtract: () -> Unit,
-    onChmod: () -> Unit,
-    onProperties: () -> Unit,
-    onDelete: () -> Unit,
+    onClick: (FileEntry) -> Unit,
+    onLongClick: (FileEntry) -> Unit,
+    onAction: (FileEntry, FileRowAction) -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(entry.path) { mutableStateOf(false) }
     val subtitle = remember(entry) {
-        buildList {
-            if (!entry.isDirectory) add(DexoptEngine.formatBytes(entry.sizeBytes))
-            if (entry.isSymlink) add(if (entry.symlinkTarget.isNotBlank()) "-> ${entry.symlinkTarget}" else "symlink")
+        buildString {
+            if (!entry.isDirectory) append(DexoptEngine.formatBytes(entry.sizeBytes))
+            if (entry.isSymlink) {
+                if (isNotEmpty()) append(" · ")
+                append(if (entry.symlinkTarget.isNotBlank()) "-> ${entry.symlinkTarget}" else "symlink")
+            }
             val ts = FileManagerEngine.formatTimestamp(entry.lastModifiedMs)
-            if (ts.isNotBlank()) add(ts)
-            if (entry.octalMode.isNotBlank()) add(entry.octalMode)
-            else if (entry.permissions.isNotBlank()) add(entry.permissions)
-        }.joinToString(" · ")
+            if (ts.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(ts)
+            }
+            if (entry.octalMode.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(entry.octalMode)
+            } else if (entry.permissions.isNotBlank()) {
+                if (isNotEmpty()) append(" · ")
+                append(entry.permissions)
+            }
+        }
     }
 
-    Surface(
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
             .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
+                onClick = { onClick(entry) },
+                onLongClick = { onLongClick(entry) },
             ),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (selectionMode) {
+                Checkbox(checked = selected, onCheckedChange = null)
+            } else {
+                Icon(
+                    imageVector = fileEntryIcon(entry),
+                    contentDescription = null,
+                    tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                if (selectionMode) {
-                    Checkbox(checked = selected, onCheckedChange = null)
-                } else {
-                    Icon(
-                        imageVector = fileEntryIcon(entry),
-                        contentDescription = null,
-                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
                     Text(
-                        text = entry.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (entry.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
-                Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.MoreVert,
-                            contentDescription = "Actions for ${entry.name}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (inZipArchive) {
-                        if (!entry.isDirectory) {
+            }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Actions for ${entry.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                // Compose DropdownMenu lazily only when opened to keep LazyColumn scrolling fast.
+                if (menuOpen) {
+                    DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }) {
+                        if (inZipArchive) {
+                            if (!entry.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("View as Text") },
+                                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.EDIT_TEXT) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Open with...") },
+                                    leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.OPEN_EXTERNAL) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.SHARE) },
+                                )
+                            }
                             DropdownMenuItem(
-                                text = { Text("View as Text") },
-                                leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onEditText() },
+                                text = { Text("Extract to archive folder") },
+                                leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.EXTRACT) },
+                            )
+                        } else {
+                            if (entry.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("Open in New Tab") },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.OPEN_NEW_TAB) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Folder") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.TOGGLE_BOOKMARK) },
+                                )
+                            }
+                            if (!entry.isDirectory && entry.extension == "zip") {
+                                DropdownMenuItem(
+                                    text = { Text("Open ZIP") },
+                                    leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.OPEN_ZIP) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Extract ZIP") },
+                                    leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.EXTRACT) },
+                                )
+                            }
+                            if (!entry.isDirectory) {
+                                DropdownMenuItem(
+                                    text = { Text("Open with...") },
+                                    leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.OPEN_EXTERNAL) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Edit as Text") },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.EDIT_TEXT) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = { menuOpen = false; onAction(entry, FileRowAction.SHARE) },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Copy") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.COPY) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Open with...") },
-                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onOpenExternal() },
+                                text = { Text("Move") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.MOVE) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onShare() },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Extract to archive folder") },
-                            leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onExtract() },
-                        )
-                    } else {
-                        if (entry.isDirectory) {
-                            DropdownMenuItem(
-                                text = { Text("Open in New Tab") },
-                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onOpenInNewTab() },
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.RENAME) },
                             )
                             DropdownMenuItem(
-                                text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Folder") },
+                                text = { Text("Compress to ZIP") },
+                                leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.COMPRESS) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Permissions (chmod)") },
+                                leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.CHMOD) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Properties") },
+                                leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.PROPERTIES) },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        Icons.Rounded.DeleteOutline,
                                         contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 },
-                                onClick = { menuOpen = false; onToggleBookmark() },
+                                onClick = { menuOpen = false; onAction(entry, FileRowAction.DELETE) },
                             )
                         }
-                        if (!entry.isDirectory && entry.extension == "zip") {
-                            DropdownMenuItem(
-                                text = { Text("Open ZIP") },
-                                leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onOpenZip() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Extract ZIP") },
-                                leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onExtract() },
-                            )
-                        }
-                        if (!entry.isDirectory) {
-                            DropdownMenuItem(
-                                text = { Text("Open with...") },
-                                leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onOpenExternal() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Edit as Text") },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onEditText() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                onClick = { menuOpen = false; onShare() },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Copy") },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onCopy() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Move") },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onMove() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onRename() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Compress to ZIP") },
-                            leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onCompress() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Permissions (chmod)") },
-                            leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onChmod() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Properties") },
-                            leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            onClick = { menuOpen = false; onProperties() },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = { menuOpen = false; onDelete() },
-                        )
                     }
                 }
             }
-            }
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                modifier = Modifier.padding(start = 48.dp),
-            )
         }
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+            modifier = Modifier.padding(start = 48.dp),
+        )
     }
 }
 

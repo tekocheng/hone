@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -63,6 +64,7 @@ enum class CachesSubTab(val label: String) {
     SYSTEM_CACHES("System Caches"),
 }
 
+@Immutable
 data class TextEditorState(
     val path: String,
     val fileName: String,
@@ -76,6 +78,7 @@ data class TextEditorState(
     val readOnly: Boolean = false,
 )
 
+@Immutable
 data class FileManagerUiState(
     val tabs: List<FileBrowserTab> = listOf(FileBrowserTab(id = 1L)),
     val activeTabId: Long = 1L,
@@ -105,6 +108,7 @@ data class FileManagerUiState(
     val editor: TextEditorState? = null,
 )
 
+@Immutable
 data class HoneUiState(
     val setupCompleted: Boolean = false,
     val wizardStep: Int = 0,

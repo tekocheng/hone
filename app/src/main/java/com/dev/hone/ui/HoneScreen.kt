@@ -77,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -168,6 +169,7 @@ private fun HoneAppShell(
         pageCount = { tabs.size },
     )
     val pagerScope = rememberCoroutineScope()
+    val selectedPage by remember(pagerState) { derivedStateOf { pagerState.targetPage } }
 
     val currentActiveTab by rememberUpdatedState(state.activeTab)
 
@@ -331,8 +333,8 @@ private fun HoneAppShell(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
                 HoneTab.entries.forEach { tab ->
-                    // Follow pagerState.targetPage so the indicator tracks swipes immediately instead of waiting for settledPage.
-                    val selected = pagerState.targetPage == tab.ordinal
+                    // derivedStateOf avoids recomposing NavigationBar on every fractional swipe frame.
+                    val selected = selectedPage == tab.ordinal
                     val icon = when (tab) {
                         HoneTab.OPTIMIZE -> if (selected) Icons.Rounded.Speed else Icons.Outlined.Speed
                         HoneTab.CACHES -> if (selected) Icons.Rounded.CleaningServices else Icons.Outlined.CleaningServices
@@ -437,6 +439,7 @@ private fun HoneAppShell(
 
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 2,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
