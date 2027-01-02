@@ -7,7 +7,7 @@ android {
     namespace = "com.dev.hone"
     compileSdk = 37
 
-    val baseVersion = "1.0.3"
+    val baseVersion = "1.0.4"
 
     fun gitOutput(vararg args: String): String = runCatching {
         val execOut = providers.exec {
