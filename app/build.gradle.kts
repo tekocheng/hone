@@ -154,5 +154,11 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
+    constraints {
+        implementation("androidx.fragment:fragment:1.8.6") {
+            because("play-services-base pulls transitive fragment 1.0.0, which fails androidx.activity lint.")
+        }
+    }
+
     testImplementation("junit:junit:4.13.2")
 }
